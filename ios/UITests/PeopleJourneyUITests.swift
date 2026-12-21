@@ -150,17 +150,47 @@ final class PeopleJourneyUITests: XCTestCase {
       }
     }
 
+    func dragTowardRow(_ frame: CGRect, in viewport: Viewport, visible: CGRect,
+                       upward: Bool, overflow: CGFloat, phase: String) -> Bool {
+      let travelBounds = visible.insetBy(dx: 16, dy: 24)
+      guard !travelBounds.isNull, !travelBounds.isEmpty else { return false }
+
+      // Start in the exposed part of the row when possible, not over fixed
+      // chrome at the center of a tall-list viewport.
+      let exposed = frame.intersection(travelBounds)
+      let y = exposed.isNull || exposed.isEmpty
+        ? travelBounds.minY + travelBounds.height * (upward ? 0.75 : 0.25)
+        : exposed.midY
+      let x = exposed.isNull || exposed.isEmpty ? travelBounds.midX : exposed.midX
+      let room = upward ? y - travelBounds.minY : travelBounds.maxY - y
+      let clearance = max(0, visible.height - frame.height)
+      let requested = max(overflow + min(8, clearance / 2), 18)
+      let distance = min(requested, overflow + clearance, room, visible.height * 0.45)
+      guard distance >= 12 else { return false }
+
+      let endY = upward ? y - distance : y + distance
+      let reference = viewport.element.frame
+      let origin = viewport.element.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+      let start = origin.withOffset(CGVector(dx: x - reference.minX, dy: y - reference.minY))
+      let end = origin.withOffset(CGVector(dx: x - reference.minX, dy: endY - reference.minY))
+      XCTContext.runActivity(
+        named: "Measured drag [\(phase)]: overflow=\(overflow), distance=\(distance), y=\(y)->\(endY)"
+      ) { _ in
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow,
+                    thenHoldForDuration: 0.25)
+      }
+      return true
+    }
+
     func revealListRow(_ cue: String?, phase: String) -> CGFloat? {
       let row = cue.map(maskedRow) ?? rows.firstMatch
       var reason = "row was not hittable"
+      var previousOverflow: CGFloat?
+      var noProgress = 0
       for offset in 0...8 {
         let viewport = containingViewport(cue)
-        if offset == 0 { reportGeometry(row, viewport, phase + " initial") }
-        if row.exists && row.isHittable {
-          guard let viewport else {
-            reason = "no unique scroll container contains the fixture row"
-            break
-          }
+        reportGeometry(row, viewport, phase + " sample \(offset)")
+        if row.exists, let viewport {
           let frame = row.frame
           let visible = viewport.element.frame.intersection(app.frame)
           guard !frame.isEmpty, !visible.isNull, !visible.isEmpty else {
@@ -169,19 +199,45 @@ final class PeopleJourneyUITests: XCTestCase {
           }
           let tolerance = visible.insetBy(dx: -1, dy: -1)
           if tolerance.contains(frame) {
+            guard row.isHittable else {
+              reason = "contained row was not hittable"
+              break
+            }
             reportGeometry(row, viewport, phase + " reachable")
             return frame.height
           }
           reason = "row falls outside the verified scroll viewport"
           // Vertical scrolling cannot remedy a horizontal or oversized overflow.
           if frame.minX < tolerance.minX || frame.maxX > tolerance.maxX
-            || frame.height > tolerance.height { break }
-          if offset == 8 { break }
-          if frame.midY > visible.midY { viewport.element.swipeUp() }
-          else { viewport.element.swipeDown() }
+            || frame.height > tolerance.height || offset == 8 { break }
+
+          let below = frame.maxY - visible.maxY
+          let above = visible.minY - frame.minY
+          let overflow = max(below, above)
+          if let previousOverflow, overflow >= previousOverflow - 1 {
+            noProgress += 1
+          } else {
+            noProgress = 0
+          }
+          if noProgress >= 2 {
+            reason = "two measured drags did not reduce vertical overflow"
+            break
+          }
+          previousOverflow = overflow
+          guard dragTowardRow(frame, in: viewport, visible: visible, upward: below > above,
+                              overflow: overflow, phase: phase) else {
+            reason = "no safe bounded drag can expose the row"
+            break
+          }
+        } else if row.exists && row.isHittable {
+          reason = "no unique scroll container contains the fixture row"
+          break
         } else if offset < 8 {
+          // Discovery only: continue in one direction before reversing once.
+          // Never use these large swipes when the target geometry is available.
           let scroller = viewport?.element ?? app
-          if offset < 4 { scroller.swipeUp() } else { scroller.swipeDown() }
+          if offset < 4 { scroller.swipeUp(velocity: .slow) }
+          else { scroller.swipeDown(velocity: .slow) }
         }
       }
       reportGeometry(row, containingViewport(cue), phase + " failed", screenshot: true)
