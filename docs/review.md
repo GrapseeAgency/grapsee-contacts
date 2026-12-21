@@ -30,7 +30,7 @@ On a clean disposable Android emulator only, run `cd android && ./gradlew connec
 
 ## Optional iOS UI check
 
-Open the shared GrapseeContacts scheme in Xcode and run Product → Test on a clean, disposable simulator. The authored XCUITest uses a synthetic UUID-based name, edits a local record, verifies a relaunch, cancels deletion once, and then removes only its record. The journey also checks the masked cue in each same-label row's accessibility label, with ASCII keyboard input; the Bengali and larger-text path is the manual review above. No phone or mail handoff is triggered. These tests require Xcode and cannot execute on the Linux build host.
+Open the shared GrapseeContacts scheme in Xcode and run Product → Test on a clean, disposable simulator. The authored XCUITest uses a synthetic UUID-based name, edits a local record, verifies a relaunch, cancels deletion once, and then removes only its record. The journey requests standard Dynamic Type while creating the synthetic pair, then requests the largest accessibility category for the app and reopens those same records. Each masked row must become taller and be fully reachable in the app window, or the test fails. It checks both cues and that neither accessibility label includes a full number, cancels then confirms deletion on the selected row, and verifies the other record remains and no longer needs a cue. The test keeps screenshots of the synthetic rows in its XCTest result. It uses ASCII keyboard input; Bengali rendering, actual VoiceOver speech and visual clipping still need the manual review above. No phone or mail handoff is triggered. These tests require Xcode and cannot execute on the Linux build host.
 
 ## Release gates
 
