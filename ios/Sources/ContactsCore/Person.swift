@@ -58,15 +58,34 @@ extension String {
 }
 enum BookError: Error { case invalid, unreadable }
 enum Directory {
+  // Search only: decimal digits from any script share a comparison key.
+  // Stored numbers and dial handoff validation still use the original text.
+  private static func phoneDigits(_ text: String) -> String {
+    var digits = ""
+    for scalar in text.unicodeScalars where scalar.properties.numericType == .decimal {
+      if let value = scalar.properties.numericValue {
+        digits += String(Int(value))
+      }
+    }
+    return digits
+  }
+  private static func phoneQueryDigits(_ query: String) -> String? {
+    guard query.unicodeScalars.allSatisfy({ scalar in
+      scalar.properties.numericType == .decimal
+        || scalar.properties.generalCategory == .spaceSeparator
+        || scalar == "+" || scalar == "(" || scalar == ")" || scalar == "-"
+    }) else { return nil }
+    let digits = phoneDigits(query)
+    return digits.count >= 3 ? digits : nil
+  }
   static func visible(_ all: [Person], _ query: String, _ stars: Bool = false) -> [Person] {
     let q = query.cleaned.folded
-    let digits = query.filter { "0123456789".contains($0) }
+    let digits = phoneQueryDigits(q)
     return all.filter { c in
       (!stars || c.favorite)
         && (q.isEmpty
           || [c.name, c.organization, c.email, c.phone].contains { $0.folded.contains(q) }
-          || (digits.count >= 3 && q.allSatisfy { "0123456789 ()+-".contains($0) }
-            && c.phone.filter { "0123456789".contains($0) }.contains(digits)))
+          || (digits.map { phoneDigits(c.phone).contains($0) } ?? false))
     }
     .sorted { a, b in
       a.name.folded == b.name.folded

@@ -64,18 +64,37 @@ object Directory {
         return Normalizer.normalize(out.toString(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
     }
 
+    // Search only: decimal digits from any script share a comparison key.
+    // Stored numbers and dial handoff validation still use the original text.
+    private fun phoneDigits(text: String): String =
+        buildString {
+            text.codePoints().forEach { cp ->
+                val digit = Character.digit(cp, 10)
+                if (digit >= 0) append('0' + digit)
+            }
+        }
+
+    private fun phoneQueryDigits(query: String): String? =
+        query.takeIf { text ->
+                text.codePoints().allMatch { cp ->
+                    Character.digit(cp, 10) >= 0 ||
+                        Character.getType(cp) == Character.SPACE_SEPARATOR.toInt() ||
+                        cp == '+'.code || cp == '('.code || cp == ')'.code || cp == '-'.code
+                }
+            }
+            ?.let(::phoneDigits)
+            ?.takeIf { it.length >= 3 }
+
     fun visible(all: List<Contact>, query: String, stars: Boolean = false): List<Contact> {
         val q = folded(query.trim())
-        val digits = q.filter { it in '0'..'9' }
+        val digits = phoneQueryDigits(q)
         return all.filter { c ->
                 (!stars || c.favorite) &&
                     (q.isEmpty() ||
                         listOf(c.name, c.organization, c.email, c.phone).any {
                             folded(it).contains(q)
                         } ||
-                        (digits.length >= 3 &&
-                            q.all { it in "0123456789 ()+-" } &&
-                            c.phone.filter { it in '0'..'9' }.contains(digits)))
+                        (digits != null && phoneDigits(c.phone).contains(digits)))
             }
             .sortedWith(compareBy<Contact> { folded(it.name) }.thenBy { it.id })
     }

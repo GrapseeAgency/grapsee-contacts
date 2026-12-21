@@ -16,7 +16,7 @@ On Android the ViewModel loads and commits through a background coroutine using 
 
 ## Search and handoffs
 
-Query matching is local. It includes Latin-accent and case folding, name/organization/email/phone substrings, and an optional formatted digit match. Non-Latin marks such as Bengali vowels should not collapse to a different spelling. Search is not fuzzy matching, transliteration, or a remote people directory.
+Query matching is local. It includes Latin-accent and case folding, name/organization/email/phone substrings, and an optional formatted digit match. Enter at least three decimal digits to match a phone number even if you type them in a different script (for example, `৫৫৫০১৪২` matches `555-0142`). Spaces, parentheses, `+` and `-` can be included in that search. This does not rewrite the saved number or change which numbers the app can hand off to the dialer. Non-Latin marks such as Bengali vowels should not collapse to a different spelling. Search is not fuzzy matching, transliteration, or a remote people directory.
 
 A normal phone number may enable an OS dial handoff. Numbers with extensions, * or # sequences, fewer than three or more than fifteen digits, or unsupported punctuation remain viewable as text; they don’t get an action. Plain single mailboxes may enable a compose handoff. The app never calls a number or sends an email in the background. For a valid but unsupported address, keep it as a note or view the text directly.
 

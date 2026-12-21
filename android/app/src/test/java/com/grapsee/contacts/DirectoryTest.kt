@@ -40,6 +40,33 @@ class DirectoryTest {
     }
 
     @Test
+    fun findsPhoneAcrossDecimalDigitScripts() {
+        val localized = two.copy(phone = "+১ (২০২) ৫৫৫-০১৪২")
+        for (query in listOf("5550142", "৫৫৫০১৪২", "٥٥٥٠١٤٢", "５５５０１４２", "𐒥𐒥𐒥𐒠𐒡𐒤𐒢", "+১\u202f(২০২)")) {
+            assertEquals(query, listOf(one, localized), Directory.visible(listOf(one, localized), query))
+            assertEquals(query, listOf(localized), Directory.visible(listOf(one, localized), query, true))
+        }
+    }
+
+    @Test
+    fun doesNotTreatNonPhoneQueriesAsDigitSearch() {
+        for (query in listOf("desk ০১৪২", "০১", "₀₁₄₂", "০১৪২#", "০১৪৩")) {
+            assertTrue(query, Directory.visible(listOf(one), query).isEmpty())
+        }
+    }
+
+    @Test
+    fun localizedSearchPreservesStoredPhoneAndHandoffPolicy() {
+        val raw = "+১ (২০২) ৫৫৫-০১৪২"
+        val saved = Directory.put(emptyList(), two.copy(phone = raw))
+        val reopened = ContactDocument.decode(ContactDocument.encode(saved))
+        assertEquals(raw, reopened.single().phone)
+        assertEquals(reopened, Directory.visible(reopened, "2025550142"))
+        assertNull(reopened.single().dialDigits())
+        assertEquals("+12025550142", one.dialDigits())
+    }
+
+    @Test
     fun preservesBanglaVowelSigns() {
         assertTrue(Directory.visible(listOf(two), "তর").isEmpty())
     }
