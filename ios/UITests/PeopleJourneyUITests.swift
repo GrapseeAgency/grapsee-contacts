@@ -89,21 +89,104 @@ final class PeopleJourneyUITests: XCTestCase {
       rows.matching(NSPredicate(format: "label CONTAINS %@", cue)).firstMatch
     }
 
-    func reveal(_ element: XCUIElement, _ description: String, wholeRow: Bool = false) -> Bool {
-      func isInReach() -> Bool {
-        guard element.exists, element.isHittable else { return false }
-        if !wholeRow { return true }
-        return app.windows.firstMatch.frame.insetBy(dx: -1, dy: -1).contains(element.frame)
-      }
-
-      // The other row might be above or below the current scroll position.
+    func reveal(_ element: XCUIElement, _ description: String) -> Bool {
       for offset in 0..<8 {
-        if isInReach() { return true }
+        if element.exists && element.isHittable { return true }
         if offset < 4 { app.swipeUp() } else { app.swipeDown() }
       }
-      if isInReach() { return true }
+      if element.exists && element.isHittable { return true }
       XCTFail("Cannot reach \(description) at requested Dynamic Type size")
       return false
+    }
+
+    typealias Viewport = (kind: String, element: XCUIElement)
+
+    func containingViewport(_ cue: String?) -> Viewport? {
+      // A container is evidence only if its own button descendants include this
+      // fixture row and cue; an arbitrary first window is not a list viewport.
+      let kinds = [("collection", app.collectionViews), ("table", app.tables),
+                   ("scroll view", app.scrollViews)]
+      for (kind, query) in kinds {
+        let containers = query.containing(.button, identifier: "person-" + name)
+          .allElementsBoundByIndex.filter { container in
+            let named = container.buttons.matching(identifier: "person-" + name)
+            if let cue {
+              return named.matching(NSPredicate(format: "label CONTAINS %@", cue)).count == 1
+            }
+            return named.count == 1
+          }
+        if containers.count == 1 { return (kind, containers[0]) }
+        if containers.count > 1 {
+          XCTContext.runActivity(named: "Ambiguous \(kind) viewport for fixture: \(containers.count)") { _ in }
+          return nil
+        }
+      }
+      return nil
+    }
+
+    func reportGeometry(_ row: XCUIElement, _ viewport: Viewport?, _ phase: String,
+                        screenshot: Bool = false) {
+      let exists = row.exists
+      let hittable = exists && row.isHittable
+      let rowFrame = exists ? String(describing: row.frame) : "missing"
+      let listFrame = viewport.map { "\($0.kind) \($0.element.frame)" } ?? "not proven"
+      let windows = app.windows.allElementsBoundByIndex.map { String(describing: $0.frame) }
+      var message = "Contact geometry [\(phase)]: row=\(rowFrame), hittable=\(hittable), "
+        + "viewport=\(listFrame), app=\(app.frame), windows=\(windows)"
+      if viewport == nil {
+        let candidates = [("collection", app.collectionViews), ("table", app.tables),
+                          ("scroll view", app.scrollViews)].flatMap { kind, query in
+          query.allElementsBoundByIndex.map { "\(kind) \($0.frame)" }
+        }
+        message += ", unverified scroll frames=\(candidates)"
+      }
+      XCTContext.runActivity(named: message) { activity in
+        if screenshot && hittable {
+          let attachment = XCTAttachment(screenshot: row.screenshot())
+          attachment.name = "Synthetic row geometry at \(phase)"
+          attachment.lifetime = .keepAlways
+          activity.add(attachment)
+        }
+      }
+    }
+
+    func revealListRow(_ cue: String?, phase: String) -> CGFloat? {
+      let row = cue.map(maskedRow) ?? rows.firstMatch
+      var reason = "row was not hittable"
+      for offset in 0...8 {
+        let viewport = containingViewport(cue)
+        if offset == 0 { reportGeometry(row, viewport, phase + " initial") }
+        if row.exists && row.isHittable {
+          guard let viewport else {
+            reason = "no unique scroll container contains the fixture row"
+            break
+          }
+          let frame = row.frame
+          let visible = viewport.element.frame.intersection(app.frame)
+          guard !frame.isEmpty, !visible.isNull, !visible.isEmpty else {
+            reason = "invalid row or viewport geometry"
+            break
+          }
+          let tolerance = visible.insetBy(dx: -1, dy: -1)
+          if tolerance.contains(frame) {
+            reportGeometry(row, viewport, phase + " reachable")
+            return frame.height
+          }
+          reason = "row falls outside the verified scroll viewport"
+          // Vertical scrolling cannot remedy a horizontal or oversized overflow.
+          if frame.minX < tolerance.minX || frame.maxX > tolerance.maxX
+            || frame.height > tolerance.height { break }
+          if offset == 8 { break }
+          if frame.midY > visible.midY { viewport.element.swipeUp() }
+          else { viewport.element.swipeDown() }
+        } else if offset < 8 {
+          let scroller = viewport?.element ?? app
+          if offset < 4 { scroller.swipeUp() } else { scroller.swipeDown() }
+        }
+      }
+      reportGeometry(row, containingViewport(cue), phase + " failed", screenshot: true)
+      XCTFail("Cannot safely reach \(phase) at requested Dynamic Type size: \(reason)")
+      return nil
     }
 
     func removeSelected(_ number: String, cancelFirst: Bool = false) {
@@ -130,9 +213,8 @@ final class PeopleJourneyUITests: XCTestCase {
     XCTAssertEqual(rows.count, 2)
     var standardHeights: [String: CGFloat] = [:]
     for cue in [firstCue, secondCue] {
-      let row = maskedRow(cue)
-      guard reveal(row, "standard row for \(cue)", wholeRow: true) else { return }
-      standardHeights[cue] = row.frame.height
+      guard let height = revealListRow(cue, phase: "standard \(cue)") else { return }
+      standardHeights[cue] = height
     }
 
     app.terminate()
@@ -140,9 +222,8 @@ final class PeopleJourneyUITests: XCTestCase {
     XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
     for cue in [firstCue, secondCue] {
       let row = maskedRow(cue)
-      guard reveal(row, cue, wholeRow: true) else { return }
+      guard let largerHeight = revealListRow(cue, phase: "largest \(cue)") else { return }
       let standardHeight = standardHeights[cue] ?? 0
-      let largerHeight = row.frame.height
       XCTAssertGreaterThan(standardHeight, 0)
       XCTContext.runActivity(named: "Requested largest Dynamic Type row height: \(standardHeight) -> \(largerHeight)") {
         activity in
@@ -161,14 +242,16 @@ final class PeopleJourneyUITests: XCTestCase {
     }
 
     let target = maskedRow(secondCue)
-    guard reveal(target, secondCue, wholeRow: true) else { return }
+    guard revealListRow(secondCue, phase: "select \(secondCue)") != nil else { return }
+    XCTAssertTrue(target.isHittable)
     target.tap()
     guard reveal(app.staticTexts[secondNumber], "second contact detail") else { return }
     XCTAssertFalse(app.staticTexts[firstNumber].exists)
     removeSelected(secondNumber, cancelFirst: true)
 
     let survivor = rows.firstMatch
-    guard reveal(survivor, "remaining contact", wholeRow: true) else { return }
+    guard revealListRow(nil, phase: "remaining contact") != nil else { return }
+    XCTAssertTrue(survivor.isHittable)
     XCTAssertEqual(rows.count, 1)
     XCTAssertFalse(maskedRow(firstCue).exists)
     XCTAssertFalse(maskedRow(secondCue).exists)
