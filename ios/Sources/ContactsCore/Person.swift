@@ -1,0 +1,115 @@
+import Foundation
+
+struct Person: Identifiable, Codable, Hashable {
+  var id = UUID()
+  var name = "", organization = "", phone = "", email = "", note = ""
+  var favorite = false
+
+  var trimmed: Person {
+    var c = self
+    c.name = name.cleaned
+    c.organization = organization.cleaned
+    c.phone = phone.cleaned
+    c.email = email.cleaned
+    c.note = note.cleaned
+    return c
+  }
+  var valid: Bool {
+    !name.cleaned.isEmpty && name.utf16.count <= 120 && organization.utf16.count <= 160
+      && phone.utf16.count <= 80 && email.utf16.count <= 254 && note.utf16.count <= 2000
+  }
+  var dialDigits: String? {
+    let text = phone.cleaned
+    guard text.range(of: #"^\+?[0-9 ()-]+$"#, options: .regularExpression) != nil else {
+      return nil
+    }
+    let digits = text.filter { "0123456789".contains($0) }
+    return (3...15).contains(digits.count) ? (text.hasPrefix("+") ? "+" : "") + digits : nil
+  }
+  var mailAddress: String? {
+    let text = email.cleaned
+    return text.range(
+      of: #"^[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}$"#, options: .regularExpression)
+      != nil ? text : nil
+  }
+  var initials: String {
+    name.split(whereSeparator: \.isWhitespace).prefix(2).compactMap(\.first).map {
+      String($0).uppercased()
+    }.joined()
+  }
+}
+extension String {
+  var cleaned: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+  var folded: String {
+    var latin = false
+    var out = String.UnicodeScalarView()
+    for scalar in decomposedStringWithCanonicalMapping.unicodeScalars {
+      let mark = CharacterSet.nonBaseCharacters.contains(scalar)
+      if !mark {
+        let n = scalar.value
+        latin =
+          (65...90).contains(n) || (97...122).contains(n) || (192...591).contains(n)
+          || (7680...7935).contains(n)
+      }
+      if !mark || !latin { out.append(scalar) }
+    }
+    return String(out).precomposedStringWithCanonicalMapping.lowercased()
+  }
+}
+enum BookError: Error { case invalid, unreadable }
+enum Directory {
+  static func visible(_ all: [Person], _ query: String, _ stars: Bool = false) -> [Person] {
+    let q = query.cleaned.folded
+    let digits = query.filter { "0123456789".contains($0) }
+    return all.filter { c in
+      (!stars || c.favorite)
+        && (q.isEmpty
+          || [c.name, c.organization, c.email, c.phone].contains { $0.folded.contains(q) }
+          || (digits.count >= 3 && q.allSatisfy { "0123456789 ()+-".contains($0) }
+            && c.phone.filter { "0123456789".contains($0) }.contains(digits)))
+    }
+    .sorted { a, b in
+      a.name.folded == b.name.folded
+        ? a.id.uuidString < b.id.uuidString : a.name.folded < b.name.folded
+    }
+  }
+  static func put(_ all: [Person], _ draft: Person) throws -> [Person] {
+    let c = draft.trimmed
+    guard c.valid else { throw BookError.invalid }
+    return all.filter { $0.id != c.id } + [c]
+  }
+}
+struct BookFile {
+  let url: URL
+  struct Document: Codable {
+    var version: Int
+    var contacts: [Person]
+  }
+  func read() throws -> [Person] {
+    let bytes: Data
+    do { bytes = try Data(contentsOf: url) } catch let e as CocoaError
+      where e.code == .fileReadNoSuchFile
+    { return [] }
+    let doc = try JSONDecoder().decode(Document.self, from: bytes)
+    guard doc.version == 1, Set(doc.contacts.map(\.id)).count == doc.contacts.count,
+      doc.contacts.allSatisfy(\.valid)
+    else { throw BookError.unreadable }
+    return doc.contacts
+  }
+  func write(_ all: [Person]) throws {
+    let dir = url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    #if os(iOS)
+      var protectedDirectory = dir
+      var policy = URLResourceValues()
+      policy.isExcludedFromBackup = true
+      try protectedDirectory.setResourceValues(policy)
+    #endif
+    let bytes = try JSONEncoder().encode(Document(version: 1, contacts: all))
+    #if os(iOS)
+      try bytes.write(to: url, options: [.atomic, .completeFileProtection])
+    #else
+      try bytes.write(to: url, options: .atomic)
+    #endif
+  }
+}

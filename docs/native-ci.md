@@ -1,0 +1,10 @@
+# What native CI checks
+
+This is an unrun workflow candidate. A YAML file is not proof that either app builds. Compare future results against the exact tested commit and the [existing review evidence](verification.md).
+
+- **Android:** the Ubuntu 24.04 hosted runner uses JDK 17 and Android SDK Platform 35 already installed on the image. Gradle compiles the debug app and instrumented test APK, runs JVM tests, and checks all 16 original JVM cases by class and method (7 persistence, 9 directory), plus a nonempty debug APK. Additional distinct passing cases are accepted. Duplicate, missing, failed, skipped or errored cases cannot stand in for the baseline. It does not launch an Android emulator or execute the Compose UI test. No release signing key, license-acceptance command or distribution upload is used.
+- **iOS:** the macOS 15 runner tests the Swift core, selects an available iOS 16+ iPhone simulator, builds the shared GrapseeContacts scheme for testing and runs the synthetic create/favorite/edit/reopen/delete XCUITest. It fails if no compatible simulator exists or the result contains no passed case. No provisioning profile, developer team or distribution signing is requested.
+- **Access:** ordinary pushes and pull requests to main only; read-only repository token, pinned checkout, no retained Git credentials, cache, secrets, app uploads, publish, store, dispatch or deployment steps. The Gradle wrapper resolves public build dependencies. UI validation uses only invented contacts; the suite does not dial, email or read an address book.
+- **Reading the result:** a green Android job proves a debug assembly and JVM tests on that checkout, not Android interaction. A green iOS job includes simulator UI testing, not VoiceOver or physical-device testing. A failed or missing run is not evidence of a pass. For the remaining checks see [Review](review.md).
+
+Hosted image inventories: [Ubuntu 24.04](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md), [macOS 15](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md).

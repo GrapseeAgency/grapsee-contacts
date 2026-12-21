@@ -1,0 +1,90 @@
+package com.grapsee.contacts
+
+import java.text.Normalizer
+import java.util.Locale
+import java.util.UUID
+
+data class Contact(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val organization: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val note: String = "",
+    val favorite: Boolean = false,
+) {
+    fun clean() =
+        copy(
+            name = name.trim(),
+            organization = organization.trim(),
+            phone = phone.trim(),
+            email = email.trim(),
+            note = note.trim(),
+        )
+
+    fun problem(): String? =
+        when {
+            name.trim().isEmpty() -> "Add a name to save this contact."
+            name.length > 120 ||
+                organization.length > 160 ||
+                phone.length > 80 ||
+                email.length > 254 ||
+                note.length > 2000 -> "One field is too long. Shorten it and try again."
+            else -> null
+        }
+
+    fun dialDigits(): String? {
+        val raw = phone.trim()
+        if (!Regex("[+]?[0-9 ()-]+").matches(raw)) return null
+        val digits = raw.filter { it in '0'..'9' }
+        return if (digits.length in 3..15) (if (raw.startsWith("+")) "+" else "") + digits else null
+    }
+
+    fun mailAddress(): String? =
+        email.trim().takeIf {
+            Regex("[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,63}").matches(it)
+        }
+}
+
+object Directory {
+    private fun folded(s: String): String {
+        var latin = false
+        val out = StringBuilder()
+        Normalizer.normalize(s, Normalizer.Form.NFD).codePoints().forEach { cp ->
+            val mark =
+                Character.getType(cp) in
+                    setOf(
+                        Character.NON_SPACING_MARK.toInt(),
+                        Character.COMBINING_SPACING_MARK.toInt(),
+                        Character.ENCLOSING_MARK.toInt(),
+                    )
+            if (!mark) latin = Character.UnicodeScript.of(cp) == Character.UnicodeScript.LATIN
+            if (!mark || !latin) out.appendCodePoint(cp)
+        }
+        return Normalizer.normalize(out.toString(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    }
+
+    fun visible(all: List<Contact>, query: String, stars: Boolean = false): List<Contact> {
+        val q = folded(query.trim())
+        val digits = q.filter { it in '0'..'9' }
+        return all.filter { c ->
+                (!stars || c.favorite) &&
+                    (q.isEmpty() ||
+                        listOf(c.name, c.organization, c.email, c.phone).any {
+                            folded(it).contains(q)
+                        } ||
+                        (digits.length >= 3 &&
+                            q.all { it in "0123456789 ()+-" } &&
+                            c.phone.filter { it in '0'..'9' }.contains(digits)))
+            }
+            .sortedWith(compareBy<Contact> { folded(it.name) }.thenBy { it.id })
+    }
+
+    fun put(all: List<Contact>, draft: Contact): List<Contact> {
+        val saved = draft.clean()
+        require(saved.problem() == null)
+        return all.filterNot { it.id == saved.id } + saved
+    }
+
+    fun remove(all: List<Contact>, id: String) = all.filterNot { it.id == id }
+}

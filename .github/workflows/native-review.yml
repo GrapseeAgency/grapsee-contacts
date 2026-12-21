@@ -1,0 +1,68 @@
+name: Native Contacts review
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  android:
+    name: Android debug build and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify project and CI helpers
+        run: |
+          python3 tools/verify-structure.py
+          python3 tools/test_native_ci.py
+      - name: Build debug APK and run JVM unit tests
+        working-directory: android
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?Hosted JDK 17 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test -r "${ANDROID_HOME:?Hosted Android SDK required}/platforms/android-35/android.jar"
+          java -version
+          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          python3 ../tools/native_ci.py junit app/build/test-results/testDebugUnitTest
+
+  ios:
+    name: iOS simulator build and synthetic UI journey
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: Check out exact revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test Swift core
+        working-directory: ios
+        run: |
+          xcodebuild -version
+          swift test
+      - name: Build and test on a hosted iPhone simulator
+        working-directory: ios
+        run: |
+          id="$(xcrun simctl list devices available --json | python3 ../tools/native_ci.py iphone)"
+          dest="platform=iOS Simulator,id=$id"
+          opts=(-project GrapseeContacts.xcodeproj -scheme GrapseeContacts -configuration Debug
+                -destination "$dest" -derivedDataPath "$RUNNER_TEMP/ContactsBuild"
+                -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO)
+          xcodebuild "${opts[@]}" build-for-testing
+          xcodebuild "${opts[@]}" -resultBundlePath "$RUNNER_TEMP/ContactsUI.xcresult" \
+            -only-testing:GrapseeContactsUITests/PeopleJourneyUITests/testCreateFavoriteEditReopenAndDelete \
+            test-without-building
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ContactsUI.xcresult" --format json \
+            | python3 ../tools/native_ci.py xcresult
