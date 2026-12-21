@@ -21,7 +21,10 @@ def iphone(payload):
                 continue
             if not device.get("deviceTypeIdentifier", "").startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-"):
                 continue
-            candidates.append((version, str(UUID(device["udid"]))))
+            udid = device["udid"]
+            if str(UUID(udid)) != udid.lower():
+                raise ValueError("Expected a hyphenated simulator UUID")
+            candidates.append((version, udid))
     if not candidates:
         raise ValueError("No available iPhone simulator with an iOS 16+ runtime")
     return max(candidates)[1]

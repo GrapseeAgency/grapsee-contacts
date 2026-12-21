@@ -22,6 +22,13 @@ class TestGates(unittest.TestCase):
         }}
         self.assertEqual(iphone(p), device("iPhone-16", "2")["udid"])
 
+    def test_preserves_simulator_uuid_case_for_xcode(self):
+        expected = "CECEBABE-0001-4002-8003-ABCD00000004"
+        for identifier in (expected, expected.lower()):
+            d = {**device("iPhone-17", "9"), "udid": identifier}
+            self.assertEqual(iphone({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-2": [d]}}),
+                             identifier)
+
     def test_no_old_ipad_or_unavailable_fallback(self):
         for version, d in [("iOS-15-9", device("iPhone-13", "1")),
                            ("iOS-26-0", device("iPad-Air", "2")),
