@@ -67,6 +67,46 @@ class DirectoryTest {
     }
 
     @Test
+    fun listOnlyReturnsDistinctMaskedSuffixesForCollidingRows() {
+        val first = two.copy(organization = "Paper Lab", phone = "+1 (202) 555-0142")
+        val second = first.copy(id = "0003", phone = "+১ (২০২) ৫৫৫-০১৪৩")
+        val ordinary = second.copy(id = "0004", organization = "Example Desk")
+        val rows = listOf(first, second, ordinary)
+        assertEquals("Paper Lab", Directory.listCaption(first))
+        assertEquals(mapOf(first.id to "0142", second.id to "0143"), Directory.listPhoneSuffixes(rows))
+        assertNull(first.copy(phone = second.phone).dialDigits())
+    }
+
+    @Test
+    fun listKeepsHintsOffDistinguishableOrFilteredRows() {
+        val first = two.copy(organization = "Paper Lab", phone = "+1 (202) 555-0142")
+        val second = first.copy(id = "0003", phone = "+১ (২০২) ৫৫৫-০১৪৩")
+        for (alreadyDistinct in listOf(
+            second.copy(name = "রিমা"),
+            second.copy(organization = "Example Desk"),
+            second.copy(favorite = !first.favorite),
+        )) {
+            assertTrue(Directory.listPhoneSuffixes(listOf(first, alreadyDistinct)).isEmpty())
+        }
+        assertTrue(Directory.listPhoneSuffixes(Directory.visible(listOf(first, second), "5550143")).isEmpty())
+    }
+
+    @Test
+    fun listWithholdsAllHintsWhenSuffixesAreNotSafeOrDistinct() {
+        val first = two.copy(organization = "Paper Lab", phone = "+1 (202) 555-0142")
+        val second = first.copy(id = "0003", phone = "+১ (২০২) ৫৫৫-০১৪৩")
+        for (unsuitable in listOf(
+            "+১ ২০২ ৫৫৫-০১৪২", "", "0143", "100143", "2025550143 ext 7",
+            "*2025550143#", "202+5550143", "1234567890123456",
+            "2025550142 (77)", "2025550142 77", "2025550142 7777",
+            "+1 (202 555-0143", "+1 202) 555-0143", "202-555-(0143)",
+        )) {
+            val third = second.copy(id = "0004", phone = unsuitable)
+            assertTrue(unsuitable, Directory.listPhoneSuffixes(listOf(first, second, third)).isEmpty())
+        }
+    }
+
+    @Test
     fun preservesBanglaVowelSigns() {
         assertTrue(Directory.visible(listOf(two), "তর").isEmpty())
     }

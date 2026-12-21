@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -262,22 +264,32 @@ private fun Book(vm: BookModel) {
                         }
                     )
                 }
-            else
+            else {
+                val phoneSuffixes = remember(visible) { Directory.listPhoneSuffixes(visible) }
                 LazyColumn {
                     items(visible, key = { it.id }) { c ->
+                        val caption = Directory.listCaption(c)
+                        val suffix = phoneSuffixes[c.id]
+                        val rowModifier = if (suffix == null) Modifier else {
+                            val spoken = suffix.toList().joinToString(" ")
+                            val favorite = if (c.favorite) ", Favorite" else ""
+                            Modifier.semantics {
+                                contentDescription = "${c.name}, $caption, Phone ends in $spoken$favorite"
+                            }
+                        }
                         ListItem(
                             modifier =
-                                Modifier.clickable {
+                                rowModifier.clickable {
                                     currentId = c.id
                                     screen = "detail"
                                 },
                             headlineContent = { Text(c.name) },
                             supportingContent = {
-                                Text(
-                                    c.organization.ifBlank {
-                                        c.email.ifBlank { c.phone.ifBlank { "Contact" } }
-                                    }
-                                )
+                                if (suffix == null) Text(caption)
+                                else Column {
+                                    Text(caption)
+                                    Text("Phone ends in $suffix")
+                                }
                             },
                             leadingContent = { Avatar(c.name) },
                             trailingContent = {
@@ -288,6 +300,7 @@ private fun Book(vm: BookModel) {
                         HorizontalDivider()
                     }
                 }
+            }
         }
     }
     if (deletion && selected != null)

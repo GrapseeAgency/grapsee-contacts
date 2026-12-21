@@ -36,5 +36,80 @@ final class PeopleJourneyUITests: XCTestCase {
     app.alerts.buttons["Delete"].tap()
     XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
     XCTAssertFalse(row.exists)
+
+    XCTContext.runActivity(named: "Choose a duplicate contact by its masked phone ending") { _ in
+      verifyMaskedPhoneEndingsInDuplicateRows()
+    }
+  }
+
+  private func verifyMaskedPhoneEndingsInDuplicateRows() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    // Use ASCII keyboard input here; the manual large-text review uses a Bengali name.
+    let name = "Duplicate " + String(UUID().uuidString.prefix(8))
+    let firstNumber = "12025550142"
+    let secondNumber = "12025550143"
+    let firstCue = "Phone ends in 0 1 4 2"
+    let secondCue = "Phone ends in 0 1 4 3"
+    let rows = app.buttons.matching(identifier: "person-" + name)
+
+    func add(_ number: String) {
+      let addPerson = app.buttons["add-person"]
+      XCTAssertTrue(addPerson.waitForExistence(timeout: 5))
+      addPerson.tap()
+      let nameField = app.textFields["contact-name"]
+      XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+      nameField.tap()
+      nameField.typeText(name)
+      let organization = app.textFields["contact-organization"]
+      organization.tap()
+      organization.typeText("Paper Lab")
+      let phone = app.textFields["Phone"]
+      XCTAssertTrue(phone.exists)
+      phone.tap()
+      phone.typeText(number)
+      app.buttons["save-person"].tap()
+      XCTAssertTrue(app.staticTexts[number].waitForExistence(timeout: 5))
+      app.terminate()
+      app.launch()
+    }
+
+    func maskedRow(_ cue: String) -> XCUIElement {
+      rows.matching(NSPredicate(format: "label CONTAINS %@", cue)).firstMatch
+    }
+
+    func removeSelected() {
+      let delete = app.buttons["delete-person"]
+      XCTAssertTrue(delete.waitForExistence(timeout: 5))
+      if !delete.isHittable { app.swipeUp() }
+      delete.tap()
+      app.alerts.buttons["Delete"].tap()
+      XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
+    }
+
+    app.launch()
+    add(firstNumber)
+    XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+    XCTAssertFalse(maskedRow(firstCue).exists)
+    add(secondNumber)
+    XCTAssertTrue(maskedRow(firstCue).waitForExistence(timeout: 5))
+    XCTAssertTrue(maskedRow(secondCue).waitForExistence(timeout: 5))
+    XCTAssertEqual(rows.count, 2)
+    for row in [maskedRow(firstCue), maskedRow(secondCue)] {
+      XCTAssertTrue(row.label.contains(name))
+      XCTAssertTrue(row.label.contains("Paper Lab"))
+      XCTAssertFalse(row.label.contains(firstNumber))
+      XCTAssertFalse(row.label.contains(secondNumber))
+    }
+    maskedRow(secondCue).tap()
+    XCTAssertTrue(app.staticTexts[secondNumber].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.staticTexts[firstNumber].exists)
+    removeSelected()
+    XCTAssertEqual(rows.count, 1)
+    XCTAssertFalse(maskedRow(firstCue).exists)
+    XCTAssertFalse(maskedRow(secondCue).exists)
+    rows.firstMatch.tap()
+    XCTAssertTrue(app.staticTexts[firstNumber].waitForExistence(timeout: 5))
+    removeSelected()
   }
 }

@@ -78,6 +78,42 @@ enum Directory {
     let digits = phoneDigits(query)
     return digits.count >= 3 ? digits : nil
   }
+  static func listCaption(_ person: Person) -> String {
+    [person.organization, person.email, person.phone].first { !$0.isEmpty } ?? "Contact"
+  }
+  private struct ListIdentity: Hashable {
+    let name: String
+    let caption: String
+    let favorite: Bool
+  }
+  // Only collisions in the visible list can show a hint, and no full number is returned.
+  static func listPhoneSuffixes(_ visible: [Person]) -> [UUID: String] {
+    let groups = Dictionary(grouping: visible) {
+      ListIdentity(name: $0.name, caption: listCaption($0), favorite: $0.favorite)
+    }
+    var result: [UUID: String] = [:]
+    for group in groups.values where group.count > 1 {
+      let suffixes = group.compactMap { person in
+        listPhoneSuffix(person.phone).map { (id: person.id, suffix: $0) }
+      }
+      guard suffixes.count == group.count, Set(suffixes.map { $0.suffix }).count == group.count else {
+        continue
+      }
+      for (id, suffix) in suffixes { result[id] = suffix }
+    }
+    return result
+  }
+  // A numeric annotation such as "(77)" must not be mistaken for the phone ending.
+  private static let listNumberPattern =
+    #"\A\+?(?:(?:\p{Nd}{1,3}[\p{Zs}-]+)?\(\p{Nd}{1,5}\)[\p{Zs}-]*)?(?:\p{Nd}{1,5}[\p{Zs}-]+)*\p{Nd}{4,15}\z"#
+  private static func listPhoneSuffix(_ phone: String) -> String? {
+    let number = phone.cleaned
+    guard number.range(of: listNumberPattern, options: .regularExpression) != nil else {
+      return nil
+    }
+    let digits = phoneDigits(number)
+    return (7...15).contains(digits.count) ? String(digits.suffix(4)) : nil
+  }
   static func visible(_ all: [Person], _ query: String, _ stars: Bool = false) -> [Person] {
     let q = query.cleaned.folded
     let digits = phoneQueryDigits(q)

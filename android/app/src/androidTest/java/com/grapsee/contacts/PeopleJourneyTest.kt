@@ -41,4 +41,47 @@ class PeopleJourneyTest {
         ui.onNodeWithText("Delete", substring = false).performClick()
         await("No matches")
     }
+
+    @Test
+    fun visibleDuplicateRowsExposeOnlyDistinctMaskedPhoneEndings() {
+        val name = "তারা " + System.nanoTime()
+        val firstNumber = "12025550142"
+        val secondNumber = "12025550143"
+        val firstCue = "$name, Paper Lab, Phone ends in 0 1 4 2"
+        val secondCue = "$name, Paper Lab, Phone ends in 0 1 4 3"
+
+        fun add(number: String) {
+            await("Add person")
+            ui.onNodeWithText("Add person").performClick()
+            ui.onNodeWithText("Name").performTextInput(name)
+            ui.onNodeWithText("Organization").performTextInput("Paper Lab")
+            ui.onNodeWithText("Phone").performTextInput(number)
+            ui.onNodeWithText("Save").performClick()
+            await(number)
+            ui.onNodeWithText("People").performClick()
+            await("Search contacts")
+        }
+
+        fun removeSelected() {
+            ui.onNodeWithText("Delete contact").performScrollTo().performClick()
+            ui.onNodeWithText("Delete", substring = false).performClick()
+            await("Search contacts")
+        }
+
+        add(firstNumber)
+        ui.onNodeWithContentDescription(firstCue).assertDoesNotExist()
+        add(secondNumber)
+        ui.onNode(hasText(name) and hasContentDescription(firstCue) and hasClickAction()).assertExists()
+        ui.onNodeWithText(firstNumber).assertDoesNotExist()
+        ui.onNodeWithText(secondNumber).assertDoesNotExist()
+        ui.onNode(hasText(name) and hasContentDescription(secondCue) and hasClickAction()).performClick()
+        await(secondNumber)
+        ui.onNodeWithText(firstNumber).assertDoesNotExist()
+        removeSelected()
+        ui.onNodeWithContentDescription(firstCue).assertDoesNotExist()
+        ui.onNodeWithContentDescription(secondCue).assertDoesNotExist()
+        ui.onNode(hasText(name) and hasClickAction()).performClick()
+        await(firstNumber)
+        removeSelected()
+    }
 }

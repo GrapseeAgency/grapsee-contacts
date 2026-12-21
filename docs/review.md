@@ -8,7 +8,7 @@ Use an empty emulator or simulator with invented contacts. Do not import a real 
 | Add “Élodie Ray”, organization “Paper Lab”, email `editor@example.invalid`, phone `+1 (202) 555-0142` | Save opens one contact; title and optional fields are readable |
 | Mark as favorite, return, choose Favorites | The saved person appears without a duplicate |
 | Search “elodie”, “paper”, “5550142” | The same person appears for each |
-| Add two different people with the same name; edit one | IDs remain separate; changes apply only to the selected contact |
+| Add two people named “তারা” at “Paper Lab”, one with a fictional phone ending in 0142 and the other 0143 | Identical rows show “Phone ends in 0142” and “Phone ends in 0143”, not full numbers; open the second and verify only that contact changes |
 | Add a name in Bengali, e.g. “তারা” | Script displays intact; searching “তর” does not match |
 | Start a note edit and cancel; dismiss a delete prompt | Existing contact remains unchanged |
 | Close/reopen; delete the contact; close/reopen | Edits survive relaunch, confirmed deletion persists |
@@ -18,13 +18,19 @@ Use an empty emulator or simulator with invented contacts. Do not import a real 
 
 Android dial handoff should open a device-controlled dialer, not initiate a call. On iOS the platform controls telephone link behavior and user confirmation. For release, verify URL construction/acceptance using an intercepted handler or simulator; no real call or message is needed. A simulator without a handler is a valid negative check, not evidence of a working device handoff.
 
+## Review the same-label cue at large text
+
+Use a clean compact Android or iPhone simulator with a larger system text size. A visible group whose names, captions and favorite indicators match gets a last-four cue only if every row has a distinct ending from a simple 7–15-digit number. For the two synthetic contacts above, verify that the captions and cues wrap without truncation and that TalkBack or VoiceOver reads the name, organization and all four cue digits, including a leading zero, as part of the same row. Confirm neither full number appears in the list. Open the second contact, edit it, relaunch and remove only that person.
+
+Next, filter to one person using phone search, change the organization on one row, and try a same-label pair with the same last four digits. No new cue should appear in those cases, or if any number in the group is absent, short, or has an extension or ambiguous trailing digits. Use search or the details when the cue cannot distinguish the records. Do not use real contacts or trigger phone or mail.
+
 ## Optional Android instrumented UI check
 
-On a clean disposable Android emulator only, run `cd android && ./gradlew connectedDebugAndroidTest`. The authored Compose test adds an invented person, favorites and searches, edits, cancels deletion once, then removes that row. It never triggers a phone or mail action. This is a pending native execution gate, not a recorded result from this source review.
+On a clean disposable Android emulator only, run `cd android && ./gradlew connectedDebugAndroidTest`. The authored Compose test adds an invented person, favorites and searches, edits, cancels deletion once, then removes that row. It never triggers a phone or mail action. The same-label journey also checks that masked cues identify separate rows, disappear when only one remains, and never show a full phone number. These are native execution gates, not results from a source review.
 
 ## Optional iOS UI check
 
-Open the shared GrapseeContacts scheme in Xcode and run Product → Test on a clean, disposable simulator. The authored XCUITest uses a synthetic UUID-based name, edits a local record, verifies a relaunch, cancels deletion once, and then removes only its record. No phone or mail handoff is triggered. This test requires Xcode and has not been run on the Linux build host.
+Open the shared GrapseeContacts scheme in Xcode and run Product → Test on a clean, disposable simulator. The authored XCUITest uses a synthetic UUID-based name, edits a local record, verifies a relaunch, cancels deletion once, and then removes only its record. The journey also checks the masked cue in each same-label row's accessibility label, with ASCII keyboard input; the Bengali and larger-text path is the manual review above. No phone or mail handoff is triggered. These tests require Xcode and cannot execute on the Linux build host.
 
 ## Release gates
 

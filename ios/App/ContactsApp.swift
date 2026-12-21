@@ -94,6 +94,7 @@ struct PeopleView: View {
                 }.padding(.vertical, 8)
               }
             } else {
+              let phoneSuffixes = Directory.listPhoneSuffixes(matches)
               Section {
                 ForEach(matches) { person in
                   NavigationLink(value: person.id) {
@@ -101,10 +102,12 @@ struct PeopleView: View {
                       Monogram(person: person)
                       VStack(alignment: .leading) {
                         Text(person.name).font(.body.weight(.semibold))
-                        Text(
-                          [person.organization, person.email, person.phone].first { !$0.isEmpty }
-                            ?? "Contact"
-                        ).font(.caption).foregroundStyle(.secondary)
+                        Text(Directory.listCaption(person)).font(.caption).foregroundStyle(.secondary)
+                        if let suffix = phoneSuffixes[person.id] {
+                          let spoken = suffix.map { String($0) }.joined(separator: " ")
+                          Text("Phone ends in \(suffix)").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Phone ends in \(spoken)")
+                        }
                       }
                       if person.favorite {
                         Spacer()

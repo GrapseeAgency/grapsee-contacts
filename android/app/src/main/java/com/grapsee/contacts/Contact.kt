@@ -85,6 +85,47 @@ object Directory {
             ?.let(::phoneDigits)
             ?.takeIf { it.length >= 3 }
 
+    fun listCaption(contact: Contact): String =
+        contact.organization.ifBlank {
+            contact.email.ifBlank { contact.phone.ifBlank { "Contact" } }
+        }
+
+    // Compare the labels that are present in the list, not every field in the address book.
+    // A group gets hints only if the visible set can be disambiguated without exposing a full number.
+    fun listPhoneSuffixes(visible: List<Contact>): Map<String, String> =
+        buildMap {
+            val groups =
+                visible.groupBy {
+                    Triple(
+                        Normalizer.normalize(it.name, Normalizer.Form.NFC),
+                        Normalizer.normalize(listCaption(it), Normalizer.Form.NFC),
+                        it.favorite,
+                    )
+                }
+            for (group in groups.values) {
+                if (group.size < 2) continue
+                val suffixes = group.mapNotNull { contact ->
+                    listPhoneSuffix(contact.phone)?.let { contact.id to it }
+                }
+                if (suffixes.size != group.size || suffixes.map { it.second }.toSet().size != group.size) {
+                    continue
+                }
+                putAll(suffixes)
+            }
+        }
+
+    // Require balanced prefix grouping and a continuous last four. A numeric
+    // annotation such as "(77)" must not be mistaken for the phone ending.
+    private val listNumberPattern =
+        Regex("""\+?(?:(?:\p{Nd}{1,3}[\p{Zs}-]+)?\(\p{Nd}{1,5}\)[\p{Zs}-]*)?(?:\p{Nd}{1,5}[\p{Zs}-]+)*\p{Nd}{4,15}""")
+
+    private fun listPhoneSuffix(phone: String): String? {
+        val number = phone.trim()
+        if (!listNumberPattern.matches(number)) return null
+        val digits = phoneDigits(number)
+        return digits.takeIf { it.length in 7..15 }?.takeLast(4)
+    }
+
     fun visible(all: List<Contact>, query: String, stars: Boolean = false): List<Contact> {
         val q = folded(query.trim())
         val digits = phoneQueryDigits(q)

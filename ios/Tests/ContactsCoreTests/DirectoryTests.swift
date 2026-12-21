@@ -52,6 +52,41 @@ final class DirectoryTests: XCTestCase {
     XCTAssertNil(reopened.first?.dialDigits)
     XCTAssertEqual(one.dialDigits, "+12025550142")
   }
+  func testListOnlyReturnsDistinctMaskedSuffixesForCollidingRows() {
+    let first = Person(name: "তারা", organization: "Paper Lab", phone: "+1 (202) 555-0142")
+    let second = Person(name: "তারা", organization: "Paper Lab", phone: "+১ (২০২) ৫৫৫-০১৪৩")
+    let ordinary = Person(name: "তারা", organization: "Example Desk", phone: second.phone)
+    XCTAssertEqual(Directory.listCaption(first), "Paper Lab")
+    XCTAssertEqual(
+      Directory.listPhoneSuffixes([first, second, ordinary]),
+      [first.id: "0142", second.id: "0143"])
+    XCTAssertNil(second.dialDigits)
+  }
+  func testListKeepsHintsOffDistinguishableOrFilteredRows() {
+    let first = Person(name: "তারা", organization: "Paper Lab", phone: "+1 (202) 555-0142")
+    let second = Person(name: "তারা", organization: "Paper Lab", phone: "+১ (২০২) ৫৫৫-০১৪৩")
+    for alreadyDistinct in [
+      Person(name: "রিমা", organization: "Paper Lab", phone: second.phone),
+      Person(name: "তারা", organization: "Example Desk", phone: second.phone),
+      Person(name: "তারা", organization: "Paper Lab", phone: second.phone, favorite: true),
+    ] {
+      XCTAssertTrue(Directory.listPhoneSuffixes([first, alreadyDistinct]).isEmpty)
+    }
+    XCTAssertTrue(Directory.listPhoneSuffixes(Directory.visible([first, second], "5550143")).isEmpty)
+  }
+  func testListWithholdsAllHintsWhenSuffixesAreNotSafeOrDistinct() {
+    let first = Person(name: "তারা", organization: "Paper Lab", phone: "+1 (202) 555-0142")
+    let second = Person(name: "তারা", organization: "Paper Lab", phone: "+১ (২০২) ৫৫৫-০১৪৩")
+    for unsuitable in [
+      "+১ ২০২ ৫৫৫-০১৪২", "", "0143", "100143", "2025550143 ext 7",
+      "*2025550143#", "202+5550143", "1234567890123456",
+      "2025550142 (77)", "2025550142 77", "2025550142 7777",
+      "+1 (202 555-0143", "+1 202) 555-0143", "202-555-(0143)",
+    ] {
+      let third = Person(name: "তারা", organization: "Paper Lab", phone: unsuitable)
+      XCTAssertTrue(Directory.listPhoneSuffixes([first, second, third]).isEmpty, unsuitable)
+    }
+  }
   func testPreservesBanglaVowelSigns() { XCTAssertTrue(Directory.visible([two], "তর").isEmpty) }
   func testFavorites() {
     XCTAssertEqual(Directory.visible([one, two], "", true), [two])
