@@ -1,0 +1,14 @@
+/android/.gradle/
+/android/local.properties
+**/build/
+/ios/.build/
+**/DerivedData/
+**/xcuserdata/
+*.xcuserstate
+.DS_Store
+*.keystore
+*.jks
+*.mobileprovision
+*.p12
+*.apk
+*.ipa
