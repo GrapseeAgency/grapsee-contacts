@@ -1,0 +1,74 @@
+name: Android debug APK preview
+on:
+  push:
+    branches: ["build/debug-apk-730e38b"]
+    paths: [".github/workflows/android-debug-preview.yml"]
+
+permissions: {}
+concurrency:
+  group: android-debug-apk-730e38b
+  cancel-in-progress: false
+
+jobs:
+  android:
+    if: github.repository == 'GrapseeAgency/grapsee-contacts' && github.ref == 'refs/heads/build/debug-apk-730e38b'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      APP_SHA: "730e38bd78cc2711b39adbe1fedb37b3e4b7f5b3"
+      APP_ID: "com.grapsee.contacts"
+      TAG: "debug-apk-730e38b"
+      APK_FILE: "Grapsee-Contacts-730e38b-debug.apk"
+    steps:
+      - name: Fetch the exact public source without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="https://github.com/$GITHUB_REPOSITORY.git"
+          git init -q .
+          git -c credential.helper= fetch --no-tags --depth=1 "$repo" "$APP_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$APP_SHA"
+          tags="$(git ls-remote --tags "$repo" "refs/tags/$TAG")"
+          test -z "$tags" || { echo "Tag already exists; refusing to replace it"; exit 1; }
+      - name: Build the Android application debug variant
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?runner JDK 17 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test -s "${ANDROID_HOME:?runner Android SDK required}/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
+          ./gradlew --no-daemon --no-build-cache --console=plain -Pandroid.builder.sdkDownload=false :app:testDebugUnitTest :app:assembleDebug
+      - name: Validate APK identity, debug certificate and digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          mkdir "$RUNNER_TEMP/preview"
+          cp "$apk" "$RUNNER_TEMP/preview/$APK_FILE"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/certificate.txt"
+          grep -Eq '^Signer #1 certificate DN: .*CN=Android Debug([, ]|$)' "$RUNNER_TEMP/certificate.txt"
+          fingerprint="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/certificate.txt")"
+          [[ "$fingerprint" =~ ^[[:xdigit:]]{64}$ ]]
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='$APP_ID' versionCode='1' versionName='0.1.0'" "$RUNNER_TEMP/badging.txt"
+          grep -Fx "sdkVersion:'26'" "$RUNNER_TEMP/badging.txt"
+          grep -Fx "targetSdkVersion:'35'" "$RUNNER_TEMP/badging.txt"
+          grep -Fx 'application-debuggable' "$RUNNER_TEMP/badging.txt"
+          grep -q "^launchable-activity:" "$RUNNER_TEMP/badging.txt"
+          digest="$(sha256sum "$RUNNER_TEMP/preview/$APK_FILE" | cut -d' ' -f1)"
+          printf '%s\n' "Android debug preview for manual installation; not a store release." "" "Application ID: $APP_ID" "Version: 0.1.0 (1)" "Minimum: Android 8.0 (API 26)" "Target: API 35" "Source commit: $APP_SHA" "APK SHA-256: $digest" "Ephemeral debug signing certificate SHA-256: $fingerprint" > "$RUNNER_TEMP/preview-notes.txt"
+      - name: Publish only the application APK as a debug prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$RUNNER_TEMP/preview/$APK_FILE" --repo "$GITHUB_REPOSITORY" --target "$APP_SHA" --title "Grapsee Contacts Android debug preview (730e38b)" --notes-file "$RUNNER_TEMP/preview-notes.txt" --prerelease --latest=false
