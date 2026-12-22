@@ -6,7 +6,8 @@ import org.json.JSONObject
 object ContactDocument {
     fun decode(input: String): List<Contact> {
         val root = JSONObject(input)
-        require(root.getInt("version") == 1)
+        val version = root.get("version")
+        require(version is Int && version == 1)
         val rows = root.getJSONArray("contacts")
         return List(rows.length()) { i ->
                 val r = rows.getJSONObject(i)

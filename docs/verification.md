@@ -1,6 +1,19 @@
 # Engineering review evidence
 
-## Hosted native validation, December 21, 2026
+## Hosted preview validation for 9d856b5, December 21, 2026
+
+[GitHub Actions run 50758515134](https://github.com/GrapseeAgency/grapsee-contacts/actions/runs/50758515134) passed for [`9d856b5f09a300596bbfa6425e146e43b854ebc7`](https://github.com/GrapseeAgency/grapsee-contacts/commit/9d856b5f09a300596bbfa6425e146e43b854ebc7). These results apply to the tested revision, not to a released app.
+
+| Platform | Verified in this run | Not established by this run |
+| --- | --- | --- |
+| [Android](https://github.com/GrapseeAgency/grapsee-contacts/actions/runs/50758515134/job/156631840140) | The debug app APK and instrumentation APK built. All 22 JVM tests passed. | The instrumentation suite did not run on an Android emulator or device. |
+| [iPhone](https://github.com/GrapseeAgency/grapsee-contacts/actions/runs/50758515134/job/156631839786) | Xcode 16.4 built the unsigned test app and passed all 14 Swift core tests and the synthetic UI journey on an iPhone 17 simulator (iOS 26.2). Both matching rows grew from 75 to 476 points. Each was reachable after measured scrolling. | No iPad, physical device, actual screen-reader speech or independent visual clipping check was verified. |
+
+In the enlarged iPhone scenario, the test found the two matching rows by their masked endings and checked that their accessibility labels did not include full phone numbers. It opened the row ending in 0143, canceled deletion once, then deleted only that contact. The remaining 0142 contact still opened and no longer displayed a mask. All records were invented.
+
+The run did not publish downloadable APKs, screenshots or any other artifacts. It does not establish signed builds, a physical-device install or an app-store release.
+
+## Earlier hosted native validation, December 21, 2026
 
 [GitHub Actions run 50724867152](https://github.com/GrapseeAgency/grapsee-contacts/actions/runs/50724867152) passed both jobs for [`33b8a2df6121254a7f58a070245cf400cb43d471`](https://github.com/GrapseeAgency/grapsee-contacts/commit/33b8a2df6121254a7f58a070245cf400cb43d471). The results are tied to that tested revision.
 

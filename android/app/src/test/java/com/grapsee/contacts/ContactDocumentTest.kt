@@ -38,6 +38,15 @@ class ContactDocumentTest {
     }
 
     @Test
+    fun rejectsNonIntegerVersions() {
+        for (version in listOf("\"1\"", "1.0", "1.9")) {
+            assertThrows("Unexpected version: $version", IllegalArgumentException::class.java) {
+                ContactDocument.decode("""{"version":$version,"contacts":[]}""")
+            }
+        }
+    }
+
+    @Test
     fun rejectsUnexpectedShapes() {
         for (json in
             listOf("""{"contacts":[]}""", """{"version":1,"contacts":[{}]}""")) assertThrows(
