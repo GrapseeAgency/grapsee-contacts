@@ -380,7 +380,10 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   var body: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
-        if page == .home { header }
+        if page == .home {
+          if textSize.isAccessibilitySize && !book.unreadable { accessibleHeader }
+          else { header }
+        }
         if book.unreadable {
           VStack(spacing: 14) {
             Image(systemName: "book.closed").font(.largeTitle)
@@ -521,6 +524,30 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       iconButton("line.3.horizontal", "Menu") { panel = .menu }
     }.padding(.horizontal, 15).padding(.top, 14).padding(.bottom, 12)
   }
+  // Keep essential actions fixed without reserving a multi-line title block at
+  // accessibility sizes. The full-size heading and count move into the list.
+  private var accessibleHeader: some View {
+    HStack(spacing: 12) {
+      Button { page = .card } label: {
+        if let myCard { avatar(HomeContact(local: myCard, device: nil), size: 30) }
+        else { Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(palette.subtle) }
+      }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("My Card")
+      Spacer()
+      iconButton("plus", "Add person") { draft = DraftRoute(person: Person(), isNew: true) }
+        .accessibilityIdentifier("add-person").disabled(book.unreadable)
+      iconButton("line.3.horizontal", "Menu") { panel = .menu }
+    }.padding(.horizontal, 15).padding(.vertical, 6)
+  }
+
+  private var accessibleDirectoryTitle: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text("Contacts").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+      Text("\(all.count) \(all.count == 1 ? "contact" : "contacts")")
+        .font(.subheadline).foregroundStyle(palette.subtle)
+    }.frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 15).padding(.bottom, 14)
+  }
+
   private var directory: some View {
     let rows = visible
     let keys = Array(Set(rows.map(section))).sorted { descending ? $0 > $1 : $0 < $1 }
@@ -528,6 +555,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     return ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
+          if textSize.isAccessibilitySize { accessibleDirectoryTitle }
           searchBar.padding(.horizontal, 15).padding(.bottom, 14)
           chipStrip.padding(.bottom, 15)
           if filter == .all && query.isEmpty {
@@ -710,51 +738,120 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     let spokenSuffix = suffix.map { "Phone ends in " + $0.map { String($0) }.joined(separator: " ") }
     let sourceLabel = row.local != nil ? "Grapsee local" : "Device · read-only"
     let spoken = ([row.name, caption, sourceLabel] + (spokenSuffix.map { [$0] } ?? [])).joined(separator: ", ")
-    return HStack(spacing: 6) {
-      Button { select(row) } label: {
-        HStack(alignment: .center, spacing: 11) {
-          avatar(row, size: 34).overlay(alignment: .bottomTrailing) {
-            if row.favorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(palette.blue).padding(1).background(palette.paper, in: Circle()) }
+    return Group {
+      if textSize.isAccessibilitySize {
+        // Reserve the entire row width for the identity button. Communication
+        // actions remain separately reachable and never squeeze its text.
+        VStack(alignment: .leading, spacing: 4) {
+          identityButton(row, caption: caption, suffix: suffix, sourceLabel: sourceLabel, spoken: spoken, expanded: true)
+          if let number = row.number {
+            HStack(spacing: 12) {
+              contactActions(row, number: number)
+              Spacer(minLength: 0)
+            }
+            .padding(.bottom, 4)
           }
-          VStack(alignment: .leading, spacing: 2) {
-            Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
-            if !caption.isEmpty { Text(caption).font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true) }
-            if let suffix { Text("Phone ends in " + suffix).font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true) }
-            Text(sourceLabel).font(.caption2).foregroundStyle(palette.subtle)
-          }
-          Spacer(minLength: 0)
-        }.padding(.vertical, 7).contentShape(Rectangle())
-      }.buttonStyle(.plain)
-        .accessibilityLabel(spoken).accessibilityValue(row.id).accessibilityIdentifier("person-" + row.name)
-      if let number = row.number {
-        iconButton("phone", "Call " + row.name) {
-          if row.device != nil || (row.local?.numbers.count ?? 0) > 1 { select(row) } else { open("tel", number: number) }
         }
-        iconButton("bubble.left", "Message " + row.name) {
-          if row.device != nil || (row.local?.numbers.count ?? 0) > 1 { select(row) } else { open("sms", number: number) }
+      } else {
+        HStack(spacing: 6) {
+          identityButton(row, caption: caption, suffix: suffix, sourceLabel: sourceLabel, spoken: spoken, expanded: false)
+          if let number = row.number { contactActions(row, number: number) }
         }
       }
-    }.padding(.leading, 15).padding(.trailing, textSize.isAccessibilitySize ? 15 : 28)
-      .frame(minHeight: 47)
-      .overlay(alignment: .bottomTrailing) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 60) }
+    }
+    .padding(.leading, 15).padding(.trailing, textSize.isAccessibilitySize ? 15 : 28)
+    .frame(minHeight: 47)
+    .overlay(alignment: .bottomTrailing) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 60) }
   }
+
+  private func identityButton(_ row: HomeContact, caption: String, suffix: String?, sourceLabel: String, spoken: String, expanded: Bool) -> some View {
+    Button { select(row) } label: {
+      Group {
+        if expanded {
+          VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 8) {
+              contactAvatar(row)
+              Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            contactSupportingText(caption, suffix: suffix, sourceLabel: sourceLabel)
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+          HStack(alignment: .center, spacing: 11) {
+            contactAvatar(row)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+              contactSupportingText(caption, suffix: suffix, sourceLabel: sourceLabel)
+            }
+            Spacer(minLength: 0)
+          }
+        }
+      }.padding(.vertical, 7).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .accessibilityLabel(spoken).accessibilityValue(row.id).accessibilityIdentifier("person-" + row.name)
+  }
+
+  private func contactAvatar(_ row: HomeContact) -> some View {
+    avatar(row, size: 34).overlay(alignment: .bottomTrailing) {
+      if row.favorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(palette.blue).padding(1).background(palette.paper, in: Circle()) }
+    }
+  }
+
+  @ViewBuilder private func contactSupportingText(_ caption: String, suffix: String?, sourceLabel: String) -> some View {
+    if !caption.isEmpty {
+      Text(caption).font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+    }
+    if let suffix {
+      Text("Phone ends in " + suffix).font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+    }
+    Text(sourceLabel).font(.caption2).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+  }
+
+  @ViewBuilder private func contactActions(_ row: HomeContact, number: String) -> some View {
+    iconButton("phone", "Call " + row.name) {
+      if row.device != nil || (row.local?.numbers.count ?? 0) > 1 { select(row) } else { open("tel", number: number) }
+    }
+    iconButton("bubble.left", "Message " + row.name) {
+      if row.device != nil || (row.local?.numbers.count ?? 0) > 1 { select(row) } else { open("sms", number: number) }
+    }
+  }
+
   private var tabBar: some View {
-    HStack(spacing: 0) {
-      tab("Favorites", page == .favorites ? "star.fill" : "star", page == .favorites) { navigate(.favorites) }
-      tab("Contacts", "person.crop.rectangle.fill", [.home,.search,.card].contains(page)) { navigate(.home) }
-      tab("Groups", "person.2", page == .groups) { navigate(.groups) }
-      tab("Fix & Manage", "briefcase", [.manage,.duplicates,.backup,.deleted].contains(page)) { navigate(.manage) }
-      tab("Settings", "gearshape", false) { panel = .settings }
+    Group {
+      if textSize.isAccessibilitySize {
+        ScrollView(.horizontal, showsIndicators: true) {
+          HStack(spacing: 8) { tabItems }.padding(.horizontal, 12)
+        }.fixedSize(horizontal: false, vertical: true)
+      } else {
+        HStack(spacing: 0) { tabItems }
+      }
     }.padding(.top, 5).padding(.bottom, 2).background(palette.background)
       .overlay(alignment: .top) { Rectangle().fill(palette.line).frame(height: 0.7) }
   }
+
+  @ViewBuilder private var tabItems: some View {
+    tab("Favorites", page == .favorites ? "star.fill" : "star", page == .favorites) { navigate(.favorites) }
+    tab("Contacts", "person.crop.rectangle.fill", [.home,.search,.card].contains(page)) { navigate(.home) }
+    tab("Groups", "person.2", page == .groups) { navigate(.groups) }
+    tab("Fix & Manage", "briefcase", [.manage,.duplicates,.backup,.deleted].contains(page)) { navigate(.manage) }
+    tab("Settings", "gearshape", false) { panel = .settings }
+  }
+
   private func tab(_ title: String, _ icon: String, _ selected: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      VStack(spacing: 3) {
-        Image(systemName: icon).font(.system(size: 21))
-        Text(title).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
-      }.frame(maxWidth: .infinity, minHeight: 44)
+      if textSize.isAccessibilitySize {
+        HStack(spacing: 6) {
+          Image(systemName: icon).font(.system(size: 21))
+          Text(title).font(.caption2).fixedSize(horizontal: true, vertical: true)
+        }.padding(.horizontal, 8).frame(minHeight: 44)
+      } else {
+        VStack(spacing: 3) {
+          Image(systemName: icon).font(.system(size: 21))
+          Text(title).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+        }.frame(maxWidth: .infinity, minHeight: 44)
+      }
     }.buttonStyle(.plain).foregroundStyle(selected ? palette.blue : palette.subtle)
+      .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   private func navigate(_ target: DirectoryPage) {
@@ -1429,6 +1526,7 @@ struct DetailView: View {
   @Environment(\.openURL) var openURL
   @Environment(\.dismiss) var dismiss
   @Environment(\.colorScheme) var scheme
+  @Environment(\.dynamicTypeSize) private var textSize
   let person: Person
   var myCard = false
   let edit: () -> Void
@@ -1456,26 +1554,68 @@ struct DetailView: View {
     Text(value).font(.caption.weight(.medium)).foregroundStyle(palette.subtle).padding(.top, 12).padding(.horizontal, 14)
   }
   private func dataRow(_ icon: String, _ value: String, _ detail: String? = nil, action: (() -> Void)? = nil) -> some View {
-    HStack(spacing: 10) {
-      Image(systemName: icon).font(.title3).frame(width: 24)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(value).font(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        if let detail { Text(detail).font(.subheadline).foregroundStyle(palette.subtle) }
+    Group {
+      if textSize.isAccessibilitySize {
+        VStack(alignment: .leading, spacing: 5) {
+          detailValue(value, detail: detail)
+          HStack {
+            Image(systemName: icon).font(.title3).accessibilityHidden(true)
+            Spacer(minLength: 2)
+            if let action { self.icon(myCard ? "document.on.document" : icon, myCard ? "Copy" : "Open", action: action) }
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        HStack(spacing: 10) {
+          Image(systemName: icon).font(.title3).frame(width: 24)
+          detailValue(value, detail: detail)
+          Spacer(minLength: 2)
+          if let action { self.icon(myCard ? "document.on.document" : icon, myCard ? "Copy" : "Open", action: action) }
+        }
       }
-      Spacer(minLength: 2)
-      if let action { self.icon(myCard ? "document.on.document" : icon, myCard ? "Copy" : "Open", action: action) }
     }.padding(.horizontal, 14).padding(.vertical, 5)
       .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 46) }
+  }
+
+  private func detailValue(_ value: String, detail: String?) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(value).font(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+      if let detail { Text(detail).font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true) }
+    }
   }
   private func actionTile(_ icon: String, _ label: String, primary: Bool = false, enabled: Bool = true, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       VStack(spacing: 5) {
-        Image(systemName: icon).font(.title3).frame(width: 35, height: 35)
+        Image(systemName: icon).font(textSize.isAccessibilitySize ? .system(size: 21) : .title3).frame(width: 35, height: 35)
           .background(primary ? palette.blue : palette.selected, in: Circle()).foregroundStyle(primary ? Color.white : palette.blue)
         Text(label).font(.caption).multilineTextAlignment(.center)
       }.frame(maxWidth: .infinity)
     }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.5)
   }
+  private var detailActionPanel: some View {
+    Group {
+      if textSize.isAccessibilitySize {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) { detailActionItems }
+      } else {
+        HStack(alignment: .top, spacing: 4) { detailActionItems }
+      }
+    }.padding(10).background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+      .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
+  }
+
+  @ViewBuilder private var detailActionItems: some View {
+  if myCard {
+    actionTile("qrcode", "Share QR", primary: true) { startSharing() }
+    actionTile("wave.3.right", "Send Card") { startSharing() }
+    actionTile("pencil", "Edit Card", action: edit)
+    actionTile("square.and.arrow.down", "Export vCard") { startSharing() }
+  } else {
+    actionTile("phone.fill", "Call", primary: true, enabled: !person.callableNumbers.isEmpty) { chooseCall = true }
+    actionTile("bubble.left", "Message", enabled: !person.callableNumbers.isEmpty) { chooseMessage = true }
+    actionTile("video", "Video", enabled: false) {}
+    actionTile("envelope", "Email", enabled: !person.usableEmails.isEmpty) { chooseEmail = true }
+  }
+  }
+
   private var chosenCard: Person {
     let phones = person.numbers.filter { sharedNumbers.contains($0) }
     let emails = person.addresses.filter { sharedEmails.contains($0) }
@@ -1526,20 +1666,7 @@ struct DetailView: View {
                 .background(palette.card, in: Capsule())
             }
           }
-          HStack(alignment: .top, spacing: 4) {
-            if myCard {
-              actionTile("qrcode", "Share QR", primary: true) { startSharing() }
-              actionTile("wave.3.right", "Send Card") { startSharing() }
-              actionTile("pencil", "Edit Card", action: edit)
-              actionTile("square.and.arrow.down", "Export vCard") { startSharing() }
-            } else {
-              actionTile("phone.fill", "Call", primary: true, enabled: !person.callableNumbers.isEmpty) { chooseCall = true }
-              actionTile("bubble.left", "Message", enabled: !person.callableNumbers.isEmpty) { chooseMessage = true }
-              actionTile("video", "Video", enabled: false) {}
-              actionTile("envelope", "Email", enabled: !person.usableEmails.isEmpty) { chooseEmail = true }
-            }
-          }.padding(10).background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
-            .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
+          detailActionPanel
           VStack(alignment: .leading, spacing: 0) {
             title(myCard ? "MY CONTACT NUMBERS" : "PHONE NUMBERS")
             if person.numbers.isEmpty { dataRow("phone", "No phone numbers") }
