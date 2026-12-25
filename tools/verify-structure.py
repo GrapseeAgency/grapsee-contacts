@@ -26,6 +26,10 @@ profile=(r/'android/app/src/main/java/com/grapsee/contacts/ContactProfilePage.kt
 assert 'includePhones=false;includeEmails=false;includeOrg=false;sheet="confirm-share"' in profile
 assert 'contact-share-page' in profile and 'ContactsNavigation(' in home and 'ContactsNavigation(' in main
 assert 'TactileCard(' in ios and '.contextMenu {' not in ios and 'Menu {' not in ios and '.alert(' not in ios
+assert 'connect-device-invitation' in home and 'contacts-account-build-version' in account
+assert 'case .duplicateComparison:' in ios and 'private struct DeviceDetails:' in ios
+person=(r/'ios/Sources/ContactsCore/Person.swift').read_text()
+assert all('var '+field+': String?' in person for field in ('title','department','birthday','website','address'))
 assert "resolver.query(" in provider and not any(f"resolver.{operation}(" in provider for operation in ["insert", "update", "delete", "applyBatch"])
 assert "createOnDeviceSpeechRecognizer" in voice and "createSpeechRecognizer(" not in voice and "RECORD_AUDIO" in voice
 assert M.find("application").get(a+"allowBackup")=="false"

@@ -236,8 +236,11 @@ internal fun Modifier.contactCardSegment(p:HomeColors,first:Boolean,last:Boolean
     val c=e.person
     val suffix=cue?.suffix
     val spoken=cue?.let{listOfNotNull(c.name,Directory.listCaption(c),it.spokenHint(),if(c.favorite)"Favorite"else null).joinToString(", ")}
-    Row(Modifier.fillMaxWidth().heightIn(min=if(search)64.dp else 48.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-        Row(Modifier.weight(1f).then(if(spoken!=null)Modifier.semantics{contentDescription=spoken}else Modifier).clickable{open(e)}.padding(vertical=if(search)6.dp else 5.dp),verticalAlignment=Alignment.CenterVertically){
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=if(search)64.dp else 48.dp).padding(horizontal=10.dp),contentAlignment=Alignment.CenterStart){
+      val stacked=maxWidth<305.dp||LocalDensity.current.fontScale>1.2f
+      val textLines=if(stacked)Int.MAX_VALUE else 2
+      val detail:@Composable (Modifier)->Unit={layout->
+        Row(layout.heightIn(min=48.dp).then(if(spoken!=null)Modifier.semantics{contentDescription=spoken}else Modifier).clickable{open(e)}.padding(vertical=if(search)6.dp else 5.dp),verticalAlignment=Alignment.CenterVertically){
             Box{
                 HomeAvatar(e,p,if(search)37 else 31)
                 if(search&&c.favorite)Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape).background(p.row),contentAlignment=Alignment.Center){Glyph("star-fill",gold,12)}
@@ -249,21 +252,28 @@ internal fun Modifier.contactCardSegment(p:HomeColors,first:Boolean,last:Boolean
                     val title=buildAnnotatedString{
                         if(index<0)append(c.name)else{append(c.name.substring(0,index));withStyle(SpanStyle(background=p.pill)){append(c.name.substring(index,index+query.trim().length))};append(c.name.substring(index+query.trim().length))}
                     }
-                    Text(title,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f,fill=false),maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(title,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f,fill=false),maxLines=textLines,overflow=if(stacked)TextOverflow.Clip else TextOverflow.Ellipsis)
                     if(star&&c.favorite){Spacer(Modifier.width(4.dp));Glyph("star-fill",gold,13)}
                 }
                 val number=if(suffix!=null)"" else e.phones.firstOrNull().orEmpty()
                 val info=(labels.sorted()+listOf(c.organization)).filter{it.isNotBlank()}.distinct().joinToString(" • ")
                 if(search){
-                    Text(if(suffix!=null)Directory.listCaption(c)else number.ifBlank{e.emails.firstOrNull()?:"No phone number"},color=p.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    if(info.isNotBlank()&&suffix==null)Text(info,color=p.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                }else Text(if(suffix!=null)Directory.listCaption(c)else listOf(number,info).filter{it.isNotBlank()}.joinToString(" • ").ifBlank{e.emails.firstOrNull()?:"Contact"},color=p.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(if(suffix!=null)Directory.listCaption(c)else number.ifBlank{e.emails.firstOrNull()?:"No phone number"},color=p.muted,fontSize=12.sp,maxLines=textLines,overflow=if(stacked)TextOverflow.Clip else TextOverflow.Ellipsis)
+                    if(info.isNotBlank()&&suffix==null)Text(info,color=p.muted,fontSize=12.sp,maxLines=textLines,overflow=if(stacked)TextOverflow.Clip else TextOverflow.Ellipsis)
+                }else Text(if(suffix!=null)Directory.listCaption(c)else listOf(number,info).filter{it.isNotBlank()}.joinToString(" • ").ifBlank{e.emails.firstOrNull()?:"Contact"},color=p.muted,fontSize=12.sp,maxLines=textLines,overflow=if(stacked)TextOverflow.Clip else TextOverflow.Ellipsis)
                 cue?.hint()?.let{Text(it,color=p.muted,fontSize=11.sp)}
             }
         }
-        val valid=e.phones.any{Contact(phone=it).dialDigits()!=null}
-        IconTap("phone","Dial "+personActionName(e,cue),p.ink,enabled=valid){communicate(e,false)}
-        IconTap("message","Message "+personActionName(e,cue),p.ink,enabled=valid){communicate(e,true)}
+      }
+      val valid=e.phones.any{Contact(phone=it).dialDigits()!=null}
+      val actions:@Composable RowScope.()->Unit={
+        IconTap("phone","Dial "+personActionName(e,cue),p.ink,enabled=valid,glyphSize=20){communicate(e,false)}
+        IconTap("message","Message "+personActionName(e,cue),p.ink,enabled=valid,glyphSize=20){communicate(e,true)}
+      }
+      if(stacked)Column(Modifier.fillMaxWidth()){
+          detail(Modifier.fillMaxWidth())
+          Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically,content=actions)
+      }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){detail(Modifier.weight(1f));actions.invoke(this)}
     }
 }
 private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleMetadata,query:String="",search:Boolean=false,star:Boolean=false,identityEntries:List<Entry> = entries,
@@ -498,14 +508,15 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             Spacer(Modifier.height(8.dp))
             if(pins.isEmpty())Text("Choose up to six favorites to pin.",Modifier.fillMaxWidth().padding(horizontal=15.dp).clickable{showTool("pins")}.padding(vertical=8.dp),color=p.cobalt,fontSize=12.sp)
             else BoxWithConstraints(Modifier.fillMaxWidth()){
-              val wideFont=LocalDensity.current.fontScale>1.2f
-              val cell=if(wideFont)68.dp else ((maxWidth-65.dp)/6f).coerceAtLeast(44.dp)
+              val fontScale=LocalDensity.current.fontScale
+              val wideFont=fontScale>1.2f
+              val cell=if(wideFont)(60f*fontScale).coerceAtLeast(72f).dp else ((maxWidth-65.dp)/6f).coerceAtLeast(48.dp)
               val avatar=minOf(49,(cell.value-2).toInt())
               LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 itemsIndexed(pins,key={_,e->e.person.id}){i,e->
-                    Column(Modifier.width(cell).semantics{contentDescription="Speed dial ${i+1}, "+personActionName(e,cues[e.person.id])}.clickable{if(e.phones.any{Contact(phone=it).dialDigits()!=null})communicate(e,false)else open(e)},horizontalAlignment=Alignment.CenterHorizontally){
+                    Column(Modifier.width(cell).heightIn(min=48.dp).semantics{contentDescription="Speed dial ${i+1}, "+personActionName(e,cues[e.person.id])}.clickable{if(e.phones.any{Contact(phone=it).dialDigits()!=null})communicate(e,false)else open(e)},horizontalAlignment=Alignment.CenterHorizontally){
                         Box{HomeAvatar(e,p,avatar);Box(Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape).background(p.row),contentAlignment=Alignment.Center){Glyph("star-fill",gold,13)}}
-                        Spacer(Modifier.height(4.dp));Text(e.person.name,color=p.ink,fontSize=12.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis);Text("Speed Dial ${i+1}",fontSize=10.sp,color=p.muted,textAlign=TextAlign.Center)
+                        Spacer(Modifier.height(4.dp));Text(e.person.name,color=p.ink,fontSize=12.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=if(wideFont)Int.MAX_VALUE else 2,overflow=if(wideFont)TextOverflow.Clip else TextOverflow.Ellipsis);Text("Speed Dial ${i+1}",fontSize=10.sp,color=p.muted,textAlign=TextAlign.Center)
                     }
                 }
             }
@@ -654,7 +665,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             IconTap("back","Back",p.ink,action=::back)
             Column(Modifier.weight(1f)){Text(detail?.let(::displayGroup)?:"Groups & Labels",fontSize=20.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
                 Text((if(detail==null)"${allLabels.size} labels • ${entries.size} contacts"else"${membersOf(detail!!).size} contacts")+" • "+(if(isDevice)"Device"else"Private"),fontSize=12.sp,color=p.muted)}
-            IconTap(if(detail==null)"plus"else"edit",if(detail==null)"Create label"else"Edit label",p.ink,enabled=detail==null||(!isDevice&&detail?.startsWith("label:")==true)){beginEdit(detail?.let(::groupTitle))}
+            IconTap(if(detail==null)"plus"else"edit",if(detail==null){if(isDevice)"Create label · private source only"else"Create label"}else"Edit label",p.ink,enabled=!isDevice&&(detail==null||detail?.startsWith("label:")==true)){beginEdit(detail?.let(::groupTitle))}
             IconTap("search","Search groups",p.ink){search=!search;if(!search)query=""}
         }
         if(search){Spacer(Modifier.height(8.dp));Input(query,{query=it},if(detail==null)"Search labels"else"Search members",p,Modifier.fillMaxWidth().padding(horizontal=15.dp),true)}
@@ -674,47 +685,80 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                 }
                 if(isDevice&&entries.any{it.system?.groupsKnown==false})Text("Some device group memberships could not be read. They are not counted as unlabeled.",fontSize=12.sp,color=p.muted,modifier=Modifier.padding(horizontal=15.dp,vertical=7.dp))
                 Spacer(Modifier.height(18.dp));H("FEATURED GROUPS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
-                featured.filter{peopleTextMatches(it,query)}.chunked(2).forEach{pair->
-                    Row(Modifier.fillMaxWidth().padding(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                        pair.forEach{name->
-                            val key=featuredKey(name);val list=membersOf(key);val icon=when(name){"Family"->"home";"Work"->"briefcase";"Favorites"->"star-fill";else->"school"}
-                            Column(Modifier.weight(1f)){
-                                Card(p){
-                                    Row(Modifier.fillMaxWidth().clickable{if(name=="Favorites")onOpenFavorites()else{detail=key;search=false;query=""}}.padding(9.dp),verticalAlignment=Alignment.CenterVertically){
-                                        val dark=contactsDarkTheme()
-                                        val badge=when(name){"Favorites"->gold.copy(alpha=.18f);"Friends"->if(dark)Color(0xff34334e)else Color(0xffe9ddf7);"Family"->if(dark)p.pill else Color(0xffdbeaf8);else->if(dark)p.pill else Color(0xffe0e5fb)}
-                                        val accent=when(name){"Favorites"->gold;"Friends"->if(dark)Color(0xffc3a2f3)else Color(0xff8450b9);else->p.cobalt}
-                                        Box(Modifier.size(27.dp).clip(CircleShape).background(badge),contentAlignment=Alignment.Center){Glyph(icon,accent,18)}
-                                        Spacer(Modifier.width(7.dp));Column(Modifier.weight(1f)){Text(name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink);Text("${list.size} contacts",fontSize=11.sp,color=p.muted)}
-                                        if(list.isNotEmpty()&&LocalDensity.current.fontScale<=1.2f)Row(horizontalArrangement=Arrangement.spacedBy((-6).dp)){
-                                            list.take(3).forEach{member->Box(Modifier.size(18.dp).clip(CircleShape).background(p.row).padding(1.dp)){HomeAvatar(member,p,16)}}
+                // At the reference width, keep two editorial cards. At AX
+                // scale or compact width use one full card, and do not stretch
+                // the mobile reference into sprawling tablet-width columns.
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=15.dp)){
+                    val scale=LocalDensity.current.fontScale
+                    val columns=if(maxWidth<310.dp||scale>1.2f)1 else 2
+                    val gridWidth=minOf(maxWidth,if(columns==2)420.dp else 440.dp)
+                    val visibleFeatured=featured.filter{peopleTextMatches(it,query)}.filter{name->
+                        !isDevice||name=="Favorites"||allLabels.any{labelComparisonKey(it)==labelComparisonKey(name)}
+                    }
+                    Column(Modifier.width(gridWidth).align(Alignment.Center),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                        if(visibleFeatured.isEmpty())Text("No matching featured groups.",color=p.muted,fontSize=12.sp,modifier=Modifier.padding(vertical=4.dp))
+                        visibleFeatured.chunked(columns).forEach{pair->
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                                pair.forEach{name->
+                                    val key=featuredKey(name);val list=membersOf(key);val icon=when(name){"Family"->"home";"Work"->"briefcase";"Favorites"->"star-fill";else->"school"}
+                                    val exists=name=="Favorites"||allLabels.any{labelComparisonKey(it)==labelComparisonKey(name)}
+                                    Column(Modifier.weight(1f)){
+                                        Card(p){
+                                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button){
+                                                when{
+                                                    name=="Favorites"->onOpenFavorites()
+                                                    !exists&&!isDevice->beginEdit(name)
+                                                    else->{detail=key;search=false;query=""}
+                                                }
+                                            }.padding(9.dp),verticalAlignment=Alignment.CenterVertically){
+                                                val dark=contactsDarkTheme()
+                                                val badge=when(name){"Favorites"->gold.copy(alpha=.18f);"Friends"->if(dark)Color(0xff34334e)else Color(0xffe9ddf7);"Family"->if(dark)p.pill else Color(0xffdbeaf8);else->if(dark)p.pill else Color(0xffe0e5fb)}
+                                                val accent=when(name){"Favorites"->gold;"Friends"->if(dark)Color(0xffc3a2f3)else Color(0xff8450b9);else->p.cobalt}
+                                                Box(Modifier.size(27.dp).clip(CircleShape).background(badge),contentAlignment=Alignment.Center){Glyph(icon,accent,18)}
+                                                Spacer(Modifier.width(7.dp));Column(Modifier.weight(1f)){
+                                                    Text(name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+                                                    Text(if(exists)"${list.size} contacts"else"Create label",fontSize=11.sp,color=if(exists)p.muted else p.cobalt)
+                                                }
+                                                if(list.isNotEmpty()&&scale<=1.2f)Row(horizontalArrangement=Arrangement.spacedBy((-6).dp)){
+                                                    list.take(3).forEach{member->Box(Modifier.size(18.dp).clip(CircleShape).background(p.row).padding(1.dp)){HomeAvatar(member,p,16)}}
+                                                }
+                                                Glyph(if(exists)"chevron"else"plus",p.muted,14)
+                                            }
                                         }
-                                        Glyph("chevron",p.muted,14)
                                     }
                                 }
+                                if(columns==2&&pair.size==1)Spacer(Modifier.weight(1f))
                             }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
                 }
+                Spacer(Modifier.height(10.dp))
                 val featuredKeys=featured.map(::featuredKey).toSet()
                 val shown=allLabels.map(::groupLabelKey).filter{it !in featuredKeys}.filter{peopleTextMatches(displayGroup(it),query)}+
                     listOf(GROUP_UNLABELED).filter{peopleTextMatches(displayGroup(it),query)}
                 H("ALL LABELS & LISTS (${shown.size})",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
                 Card(p,Modifier.padding(horizontal=15.dp)){
+                    if(shown.isEmpty())Text("No matching labels.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)
                     shown.forEachIndexed{i,key->
                         val name=displayGroup(key)
-                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{detail=key;query="";search=false}.padding(horizontal=13.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
-                            Glyph("tag",p.ink,20);Spacer(Modifier.width(11.dp));Column(Modifier.weight(1f)){Text(name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink);Text("${membersOf(key).size} ${if(key==GROUP_UNLABELED)"contacts without any label"else"members"}",fontSize=12.sp,color=p.muted)}
-                            Text(membersOf(key).size.toString(),fontSize=13.sp,color=p.muted);Spacer(Modifier.width(5.dp));Glyph("chevron",p.muted,16)
+                        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button){detail=key;query="";search=false}.padding(horizontal=13.dp,vertical=5.dp),contentAlignment=Alignment.CenterStart){
+                            val inline=maxWidth>=280.dp&&LocalDensity.current.fontScale<=1.2f
+                            val count=membersOf(key).size
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                Glyph("tag",p.ink,19);Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)){Text(name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink);Text("$count ${if(key==GROUP_UNLABELED)"contacts without any label"else"members"}",fontSize=12.sp,color=p.muted)}
+                                if(inline){Text(count.toString(),fontSize=13.sp,color=p.muted);Spacer(Modifier.width(5.dp))}
+                                Glyph("chevron",p.muted,16)
+                            }
                         }
                         if(i<shown.lastIndex)HorizontalDivider(Modifier.padding(start=44.dp),color=p.rule)
                     }
                 }
                 Spacer(Modifier.height(16.dp));H("ACTIONS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
                 Card(p,Modifier.padding(horizontal=15.dp)){
-                    ToolChoice("plus","Create New Label",if(isDevice)"Private source only"else"Organize contacts into custom lists",p){beginEdit(null)}
-                    HorizontalDivider(Modifier.padding(start=40.dp),thickness=.7.dp,color=p.rule)
+                    if(!isDevice){
+                        ToolChoice("plus","Create New Label","Organize contacts into custom lists",p){beginEdit(null)}
+                        HorizontalDivider(Modifier.padding(start=40.dp),thickness=.7.dp,color=p.rule)
+                    }
                     ToolChoice("settings","Manage Labels & Group Rules",if(isDevice)"Device groups are read-only"else"Rename, remove or assign label members",p){manage=true}
                 }
             }

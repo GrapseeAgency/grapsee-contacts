@@ -23,6 +23,11 @@ final class PeopleJourneyUITests: XCTestCase {
     let org = app.textFields["contact-organization"]
     org.tap()
     org.typeText("Example Desk")
+    let job = app.textFields["contact-job-title"]
+    for _ in 0..<4 where !job.isHittable { app.swipeUp() }
+    XCTAssertTrue(job.isHittable, "Job title is an editable local contact field")
+    job.tap()
+    job.typeText("Fixture Engineer")
     app.buttons["save-person"].tap()
     XCTAssertTrue(app.staticTexts["Example Desk"].waitForExistence(timeout: 5))
     app.terminate()
@@ -30,6 +35,9 @@ final class PeopleJourneyUITests: XCTestCase {
     let row = app.buttons["person-" + name]
     XCTAssertTrue(row.waitForExistence(timeout: 5))
     row.tap()
+    let title = app.staticTexts["Fixture Engineer"]
+    for _ in 0..<4 where !title.isHittable { app.swipeUp() }
+    XCTAssertTrue(title.exists, "Saved job title must survive relaunch and appear in contact details")
     XCTContext.runActivity(named: "Share field selection opens a full page without exporting") { _ in
       let share = app.buttons["Share Contact"]
       for _ in 0..<5 where !share.isHittable { app.swipeUp() }

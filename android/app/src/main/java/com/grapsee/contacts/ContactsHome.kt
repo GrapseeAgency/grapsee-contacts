@@ -247,6 +247,12 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                             }
                         }
                         if (query.isBlank() && !stars && label == null) {
+                        // The filled reference has real contacts. For an empty private book surface the explicit device-source
+                        // choice immediately, rather than leaving a seemingly empty mock directory or prompting permission on launch.
+                        if(!device.enabled&&all.isEmpty()){
+                            Spacer(Modifier.height(14.dp))
+                            HomeSourceInvitation(p){navigate("sources")}
+                        }
                         Spacer(Modifier.height(14.dp))
                         Text("MY CARD",fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp))
                         Spacer(Modifier.height(7.dp))
@@ -297,20 +303,6 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                         }
                         }
                         Spacer(Modifier.height(15.dp))
-                        // The reference directory has no persistent extra banner. Keep the explicit Connect action at first run,
-                        // and always expose source controls through the Home count and Account & Settings.
-                        if (!device.enabled && all.isEmpty()) {
-                            Row(Modifier.padding(horizontal=15.dp).fillMaxWidth().clip(RoundedCornerShape(9.dp))
-                                .border(1.dp,p.rule,RoundedCornerShape(9.dp)).clickable { navigate("sources") }.padding(9.dp),
-                                verticalAlignment=Alignment.CenterVertically) {
-                                Glyph("contacts",p.cobalt,20); Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)){
-                                    Text("Connect device contacts",fontSize=13.sp,fontWeight=FontWeight.Medium,color=p.ink)
-                                    Text("Optional · private address book kept separate",fontSize=11.sp,color=p.muted)
-                                }; Glyph("chevron",p.muted,15)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                        }
                         }
                         Text(if (stars) "FAVORITES" else label?.let(::groupName)?.uppercase(Locale.ROOT) ?: "ALL CONTACTS",
                             fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp))
@@ -416,6 +408,20 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
     }
 }
 
+/** Empty private book only: prominent opt-in source affordance, no synthetic contacts or permission-on-launch. */
+@Composable private fun HomeSourceInvitation(p:HomeColors,openSources:()->Unit){
+    val dark=contactsDarkTheme()
+    Row(Modifier.padding(horizontal=15.dp).fillMaxWidth().heightIn(min=58.dp).testTag("connect-device-invitation")
+        .shadow(1.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp))
+        .background(if(dark)p.card else Color(0xfff2f5fa)).border(.8.dp,if(dark)p.rule else Color(0xffc8d3e5),RoundedCornerShape(11.dp))
+        .clickable(role=Role.Button,onClick=openSources).padding(horizontal=12.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(p.pill),contentAlignment=Alignment.Center){Glyph("contacts",p.cobalt,20)}
+        Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){
+            Text("Connect device contacts",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+            Text("Optional · review access first. Private contacts stay separate.",fontSize=11.sp,lineHeight=15.sp,color=p.muted)
+        };Spacer(Modifier.width(8.dp));Glyph("chevron",p.cobalt,14)
+    }
+}
 @Composable internal fun TactileSheet(title:String,p:HomeColors,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         val window=(LocalView.current.parent as? DialogWindowProvider)?.window
@@ -439,7 +445,14 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
 @Composable internal fun SheetRow(icon:String,title:String,subtitle:String,p:HomeColors,action:()->Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(p.row)
         .border(1.dp,p.rule,RoundedCornerShape(13.dp)).clickable(onClick=action).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(p.pill),contentAlignment=Alignment.Center) { Glyph(icon,p.cobalt,20) }
+        val dark=contactsDarkTheme()
+        val (badge,accent)=when(icon){
+            "trash","close"->if(dark)Color(0xff493136) to Color(0xffffb4bc) else Color(0xfff3e4e4) to Color(0xffa62f40)
+            "shield","settings","info","help","contacts"->if(dark)Color(0xff303b4c) to Color(0xffcbd9f0) else Color(0xffe7e9ef) to Color(0xff46536a)
+            "share","export","export-vcard","qr","copy","file","backup-history"->if(dark)Color(0xff3a3350) to Color(0xffd8c5f7) else Color(0xffeee8f6) to Color(0xff62408a)
+            else->p.pill to p.cobalt
+        }
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(badge),contentAlignment=Alignment.Center) { Glyph(icon,accent,20) }
         Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)) { Text(title,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.Medium);Text(subtitle,color=p.muted,fontSize=12.sp) }
         Glyph("chevron",p.muted,16)
     }
@@ -480,7 +493,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 Column((if(scrollable)Modifier.widthIn(min=84.dp)else Modifier.weight(1f)).testTag("nav-"+title).heightIn(min=48.dp)
                     .semantics{selected=active}.clickable(role=Role.Tab){onClick(key)}.padding(horizontal=if(scrollable)8.dp else 2.dp),
                     horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
-                    Glyph(navGlyph(icon,active),if(active)p.cobalt else p.muted,22)
+                    Glyph(navGlyph(icon,active),if(active)p.cobalt else p.muted,navGlyphSize(icon))
                     Spacer(Modifier.height(3.dp));Text(title,fontSize=10.sp,color=if(active)p.cobalt else p.muted,
                         textAlign=androidx.compose.ui.text.style.TextAlign.Center,maxLines=if(scrollable)4 else 2)
                 }
@@ -488,7 +501,10 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         }
     }
 }
-internal fun navGlyph(icon:String,active:Boolean)=if(!active)icon else when(icon){"contacts"->"contacts-filled";"star"->"star-fill";"groups"->"groups-filled";"manage"->"manage-filled";else->icon}
+// Original 672px Home nav ink bounds at a 390dp normalization: gear20.3, toolbox20.3,
+// groups24.4×16.8, contact book18.6, star19.7. Preserve the 48dp tap region independently.
+internal fun navGlyphSize(icon:String)=when(icon){"groups"->25;"manage","settings"->23;"star"->21;else->22}
+internal fun navGlyph(icon:String,active:Boolean)=if(!active)icon else when(icon){"contacts"->"contacts-filled";"star"->"star-fill";"groups"->"groups-filled";"manage"->"manage-filled";"settings"->"settings-filled";else->icon}
 @Composable internal fun IconTap(icon:String,label:String,color:Color,enabled:Boolean=true,glyphSize:Int=21,action:()->Unit) {
     Box(Modifier.size(width=48.dp,height=48.dp).semantics { contentDescription=label }.clip(RoundedCornerShape(10.dp)).clickable(enabled=enabled,onClick=action),
         contentAlignment=Alignment.Center) { Glyph(icon,if(enabled) color else color.copy(alpha=.28f),glyphSize) }
@@ -562,7 +578,30 @@ internal fun navGlyph(icon:String,active:Boolean)=if(!active)icon else when(icon
                     drawPath(Path().apply{moveTo(8f,18f);cubicTo(8f,12f,18f,12f,18f,18f);close()},fg,style=if(name=="contacts-filled") androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
                 }
                 "manage","manage-filled" -> {val filled=name=="manage-filled";rect(2f,7f,20f,15f,2f,filled);path{moveTo(8f,7f);lineTo(8f,3f);lineTo(16f,3f);lineTo(16f,7f)};val wrench=Path().apply{moveTo(7f,18f);lineTo(11f,14f);cubicTo(10f,10f,15f,8f,17f,10f);lineTo(14f,13f);lineTo(17f,15f);cubicTo(16f,18f,13f,17f,12f,17f);lineTo(9f,21f)};drawPath(wrench,if(filled)Color.White else color,style=Stroke(1.6f,cap=StrokeCap.Round,join=StrokeJoin.Round))}
-                "settings" -> {circle(12f,12f,3.3f);path{ for(i in 0..31){val a=i*Math.PI/16;val r=if(i%4==0||i%4==3)10f else 8f;val x=12f+(kotlin.math.cos(a)*r).toFloat();val y=12f+(kotlin.math.sin(a)*r).toFloat();if(i==0)moveTo(x,y)else lineTo(x,y)};close()}}
+                "settings","settings-filled" -> {
+                    // Rounded eight-tooth gear traced to the reference silhouette: radially symmetric,
+                    // rounded tooth shoulders and valleys rather than the old pointed four-vertex teeth.
+                    val filled=name=="settings-filled"
+                    fun polar(r:Float,a:Double)=androidx.compose.ui.geometry.Offset(12f+(kotlin.math.cos(a)*r).toFloat(),12f+(kotlin.math.sin(a)*r).toFloat())
+                    val gear=Path().apply{
+                        for(index in 0..7){
+                            val c=-Math.PI/2+index*Math.PI/4
+                            val start=polar(7.85f,c-Math.PI/8);val flank=polar(7.85f,c-.24)
+                            if(index==0)moveTo(start.x,start.y)else lineTo(start.x,start.y)
+                            lineTo(flank.x,flank.y)
+                            val h1=polar(7.85f,c-.19);val h2=polar(8.65f,c-.18);val h3=polar(9.5f,c-.18)
+                            cubicTo(h1.x,h1.y,h2.x,h2.y,h3.x,h3.y)
+                            val a1=polar(10.55f,c-.16);val a2=polar(10.55f,c+.16);val a3=polar(9.5f,c+.18)
+                            cubicTo(a1.x,a1.y,a2.x,a2.y,a3.x,a3.y)
+                            val b1=polar(8.65f,c+.18);val b2=polar(7.85f,c+.19);val b3=polar(7.85f,c+.24)
+                            cubicTo(b1.x,b1.y,b2.x,b2.y,b3.x,b3.y)
+                            val end=polar(7.85f,c+Math.PI/8);lineTo(end.x,end.y)
+                        }
+                        close()
+                    }
+                    drawPath(gear,color,style=if(filled)androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+                    if(filled)drawCircle(Color.White,3.4f,androidx.compose.ui.geometry.Offset(12f,12f))else circle(12f,12f,3.4f)
+                }
             }
         }
     }

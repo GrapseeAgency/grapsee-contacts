@@ -108,6 +108,20 @@ class PeopleJourneyTest {
     }
 
     @Test
+    fun emptyHomeMakesRealDeviceSourceChoiceReachableWithoutPermissionRequest() {
+        // This test runs on a fresh, synthetic review emulator. Merely opening source settings must not request contact permission.
+        ui.waitUntil(10_000){ui.onAllNodesWithTag("contacts-avatar").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("connect-device-invitation").performClick()
+        ui.onNodeWithTag("contacts-page-sources").assertExists()
+        ui.onNode(hasText("Private Grapsee contacts") and hasClickAction()).assertIsSelected()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithTag("contacts-list").assertExists()
+        ui.onNodeWithTag("contacts-avatar").performClick()
+        ui.onNodeWithTag("contacts-account-build-version").performScrollTo().assertExists()
+        ui.onNodeWithContentDescription("Back").performClick()
+    }
+
+    @Test
     fun homeFilterFullPageAndHelpExposeActualSettings() {
         ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("Sort and filter").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithContentDescription("Sort and filter").performClick()

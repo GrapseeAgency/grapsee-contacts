@@ -4,12 +4,15 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,6 +66,8 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
     val p=homeColors()
     val prefs=vm.preferences
     val device=vm.device
+    val context=LocalContext.current
+    val version=remember(context){runCatching{context.packageManager.getPackageInfo(context.packageName,0).versionName}.getOrNull()}
     val title=when(page){
         "general"->"Contacts General Settings"
         "appearance"->"Appearance & Accessibility"
@@ -138,6 +143,7 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
                         AccountRow("export","Import, Export & Backup","User-selected files and local contact snapshots","Manage files",p){navigate("import")}
                     }
                     AccountFooter("Local-First Privacy · Contacts works without an account. Device access and file transfers are always optional.",p)
+                    version?.let{Text("Grapsee Contacts · $it",Modifier.fillMaxWidth().testTag("contacts-account-build-version"),fontSize=10.5.sp,color=p.muted,textAlign=TextAlign.Center)}
                 }
                 "general"->{
                     AccountSection("DIRECTORY",p) {
@@ -146,13 +152,13 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
                         AccountChoice("Sort Z–A","Show names in descending order on Contacts Home",prefs.homeDescending,p){prefs.sortDescending(true)}
                     }
                     AccountSection("CONTACTS HOME",p) {
-                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal=11.dp,vertical=8.dp),
-                            verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=prefs.showHomeFavorites,role=Role.Switch,onValueChange=prefs::showFavorites)
+                            .padding(horizontal=11.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)){
                                 Text("Show Favorites strip",fontSize=12.8.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
                                 Text("Favorites remain available in their own tab.",fontSize=11.sp,lineHeight=15.sp,color=p.muted)
                             }
-                            Switch(checked=prefs.showHomeFavorites,onCheckedChange=prefs::showFavorites)
+                            AccountToggle(prefs.showHomeFavorites,p)
                         }
                     }
                     AccountSection("ADDRESS BOOK",p) {
@@ -242,8 +248,6 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
                         AccountLine(p)
                         AccountRow("shield","Privacy and backups","Understand storage, recovery and exports",null,p){navigate("privacy")}
                     }
-                    val context=LocalContext.current
-                    val version=remember(context){runCatching{context.packageManager.getPackageInfo(context.packageName,0).versionName}.getOrNull()}
                     AccountSurface(p){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                         Text("Grapsee Contacts",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
                         version?.let{Text("Version $it",fontSize=12.sp,color=p.muted,modifier=Modifier.testTag("contacts-build-version"))}
@@ -301,13 +305,23 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
     }
 }
 @Composable private fun AccountChoice(title:String,subtitle:String,chosen:Boolean,p:HomeColors,action:()->Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).semantics{selected=chosen}.clickable(role=Role.RadioButton,onClick=action)
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).selectable(selected=chosen,role=Role.RadioButton,onClick=action)
         .padding(horizontal=11.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
         Column(Modifier.weight(1f)){
             Text(title,fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
             Text(subtitle,fontSize=11.sp,lineHeight=15.sp,color=p.muted)
         }
-        RadioButton(selected=chosen,onClick=null,colors=RadioButtonDefaults.colors(selectedColor=p.cobalt,unselectedColor=p.muted))
+        Box(Modifier.size(20.dp).clip(CircleShape).border(1.4.dp,if(chosen)p.cobalt else p.muted,CircleShape),contentAlignment=Alignment.Center){
+            if(chosen)Box(Modifier.size(10.dp).clip(CircleShape).background(p.cobalt))
+        }
+    }
+}
+@Composable private fun AccountToggle(checked:Boolean,p:HomeColors){
+    // Visual track and knob follow the Calendar reference; row owns the full 48dp+ touch target and switch semantics.
+    val off=if(contactsDarkTheme())Color(0xff535966)else Color(0xffd1cec6)
+    Box(Modifier.width(46.dp).height(25.dp).clip(RoundedCornerShape(14.dp)).background(if(checked)Color(0xff215dd5)else off)
+        .padding(3.dp),contentAlignment=if(checked)Alignment.CenterEnd else Alignment.CenterStart){
+        Box(Modifier.size(19.dp).shadow(1.dp,CircleShape).clip(CircleShape).background(Color(0xfffdfcf8)))
     }
 }
 @Composable private fun AccountFooter(message:String,p:HomeColors) {

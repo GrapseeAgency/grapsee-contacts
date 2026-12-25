@@ -256,18 +256,20 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
                 }
             }
             Spacer(Modifier.height(10.dp))
+            val canCall=phones.any{Contact(phone=it).dialDigits()!=null}
+            val canEmail=emails.any{Contact(email=it).mailAddress()!=null}
             val actions=if(isCard)listOf(
                 ProfileActionSpec("qr","Share QR",true){share("qr")},ProfileActionSpec("send","Send Card"){share("share")},
                 ProfileActionSpec("edit","Edit Card",action=edit),ProfileActionSpec("export","Export vCard"){share("save")})
-            else listOf(ProfileActionSpec("phone","Call",true){communicate("call")},ProfileActionSpec("message","Message"){communicate("message")},
-                ProfileActionSpec("video","Video"){sheet="video"},ProfileActionSpec("email","Email"){communicate("email")})
+            else listOf(ProfileActionSpec("phone","Call",true,enabled=canCall){communicate("call")},ProfileActionSpec("message","Message",enabled=canCall){communicate("message")},
+                ProfileActionSpec("video","Video"){sheet="video"},ProfileActionSpec("email","Email",enabled=canEmail){communicate("email")})
             ProfileCard(p) {
                 BoxWithConstraints(Modifier.fillMaxWidth()){
                     val columns=if(maxWidth<310.dp||LocalDensity.current.fontScale>1.3f)2 else 4
                     Column {
                         actions.chunked(columns).forEach{row->
                             Row(Modifier.fillMaxWidth().padding(vertical=5.dp),horizontalArrangement=Arrangement.SpaceEvenly){
-                                row.forEach{a->ProfileAction(a.icon,a.label,a.primary,p,Modifier.weight(1f),a.action)}
+                                row.forEach{a->ProfileAction(a.icon,a.label,a.primary,p,Modifier.weight(1f),a.enabled,a.action)}
                             }
                         }
                     }
@@ -276,20 +278,20 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
             Spacer(Modifier.height(10.dp))
             ProfileCard(p) {
                 Caption(if(isCard)"MY CONTACT NUMBERS" else "PHONE NUMBERS",p)
-                if(phones.isEmpty()) ProfileField("phone","No number saved","Add a phone number",null,p,null)
+                if(phones.isEmpty()) ProfileField("phone","No number saved","Add a phone number","chevron",p,edit)
                 phones.forEachIndexed { index,n ->
                     val label=entry.system?.phoneLabels?.get(n) ?: (if(index==0)"Primary phone" else "Additional phone")
                     ProfileField("phone",n,label,if(isCard)"copy" else "phone",p,{if(isCard)copy(n)else phoneAction(n)})
                     if(index!=phones.lastIndex) ProfileRule(p)
                 }
                 ProfileRule(p);Caption("EMAIL ADDRESSES",p)
-                if(emails.isEmpty()) ProfileField("email","No email saved","Add an email address",null,p,null)
+                if(emails.isEmpty()) ProfileField("email","No email saved","Add an email address","chevron",p,edit)
                 emails.forEachIndexed { index,e ->
                     ProfileField("email",e,entry.system?.emailLabels?.get(e) ?: if(index==0)"Primary email" else "Additional email",if(isCard)"copy" else "send",p,{if(isCard)copy(e)else emailAction(e)})
                     if(index!=emails.lastIndex)ProfileRule(p)
                 }
                 ProfileRule(p);Caption(if(isCard)"WORK & ORGANIZATIONS" else "ORGANIZATION & WORK",p)
-                ProfileField("briefcase",c.organization.ifBlank{"No organization saved"},listOf(c.title,c.department).filter{it.isNotBlank()}.joinToString(" • "),if(isCard)"chevron" else null,p,if(isCard)edit else null)
+                ProfileField("briefcase",c.organization.ifBlank{"No organization saved"},listOf(c.title,c.department).filter{it.isNotBlank()}.joinToString(" • "),"chevron",p,edit)
                 ProfileRule(p)
                 if(isCard) {
                     Caption("PERSONAL DETAILS & SOCIALS",p)
@@ -368,11 +370,11 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
     Text(title,color=p.muted,fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.padding(start=14.dp,end=12.dp,top=10.dp,bottom=2.dp))
 }
 @Composable private fun ProfileRule(p:HomeColors) { HorizontalDivider(Modifier.padding(start=14.dp),thickness=.65.dp,color=p.rule) }
-private data class ProfileActionSpec(val icon:String,val label:String,val primary:Boolean=false,val action:()->Unit)
-@Composable private fun ProfileAction(icon:String,label:String,primary:Boolean,p:HomeColors,modifier:Modifier,action:()->Unit) {
-    Column(modifier.heightIn(min=56.dp).clickable(onClick=action).padding(horizontal=3.dp,vertical=2.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-        Box(Modifier.size(33.dp).clip(CircleShape).background(if(primary)Color(0xff215dd5) else p.pill),contentAlignment=Alignment.Center){Glyph(icon,if(primary)Color.White else p.cobalt,21)}
-        Spacer(Modifier.height(4.dp));Text(label,color=p.ink,fontSize=11.sp,textAlign=TextAlign.Center)
+private data class ProfileActionSpec(val icon:String,val label:String,val primary:Boolean=false,val enabled:Boolean=true,val action:()->Unit)
+@Composable private fun ProfileAction(icon:String,label:String,primary:Boolean,p:HomeColors,modifier:Modifier,enabled:Boolean,action:()->Unit) {
+    Column(modifier.heightIn(min=56.dp).clickable(enabled=enabled,role=Role.Button,onClick=action).padding(horizontal=3.dp,vertical=2.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+        Box(Modifier.size(33.dp).clip(CircleShape).background(if(!enabled)p.rail else if(primary)Color(0xff215dd5) else p.pill),contentAlignment=Alignment.Center){Glyph(icon,if(!enabled)p.muted.copy(alpha=.65f)else if(primary)Color.White else p.cobalt,21)}
+        Spacer(Modifier.height(4.dp));Text(label,color=if(enabled)p.ink else p.muted,fontSize=11.sp,textAlign=TextAlign.Center)
     }
 }
 @Composable private fun ProfileField(icon:String,title:String,subtitle:String,tail:String?,p:HomeColors,action:(()->Unit)?) {

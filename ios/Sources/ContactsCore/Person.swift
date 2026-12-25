@@ -7,6 +7,15 @@ struct Person: Identifiable, Codable, Hashable {
   var alternatePhones: [String]?
   var alternateEmails: [String]?
   var labels: [String]?
+  // Optional local-only profile metadata; absence in an existing v1 document
+  // decodes as nil, preserving all previously stored contacts.
+  var title: String?
+  var department: String?
+  var birthday: String?
+  var website: String?
+  var address: String?
+  var workContext: [String] { [title, department].compactMap { $0 }.filter { !$0.isEmpty } }
+  var additionalProfileFields: [String] { [title, department, birthday, website, address].compactMap { $0 }.filter { !$0.isEmpty } }
   var numbers: [String] { ([phone] + (alternatePhones ?? [])).filter { !$0.isEmpty } }
   var addresses: [String] { ([email] + (alternateEmails ?? [])).filter { !$0.isEmpty } }
 
@@ -20,14 +29,26 @@ struct Person: Identifiable, Codable, Hashable {
     c.alternatePhones = alternatePhones?.map(\.cleaned).filter { !$0.isEmpty }
     c.alternateEmails = alternateEmails?.map(\.cleaned).filter { !$0.isEmpty }
     c.labels = labels?.map(\.cleaned).filter { !$0.isEmpty }
+    func optionalValue(_ value: String?) -> String? {
+      guard let text = value?.cleaned, !text.isEmpty else { return nil }
+      return text
+    }
+    c.title = optionalValue(title); c.department = optionalValue(department)
+    c.birthday = optionalValue(birthday); c.website = optionalValue(website); c.address = optionalValue(address)
     return c
   }
   var valid: Bool {
-    !name.cleaned.isEmpty && name.utf16.count <= 120 && organization.utf16.count <= 160
+    func optionalField(_ value: String?, limit: Int) -> Bool {
+      guard let value else { return true }
+      return value.utf16.count <= limit && !value.contains("\0")
+    }
+    return !name.cleaned.isEmpty && name.utf16.count <= 120 && organization.utf16.count <= 160
       && phone.utf16.count <= 80 && email.utf16.count <= 254 && note.utf16.count <= 2000
       && (alternatePhones ?? []).count <= 50 && (alternatePhones ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 80 }
       && (alternateEmails ?? []).count <= 50 && (alternateEmails ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 254 }
       && (labels ?? []).count <= 100 && (labels ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 80 }
+      && optionalField(title, limit: 160) && optionalField(department, limit: 160)
+      && optionalField(birthday, limit: 80) && optionalField(website, limit: 500) && optionalField(address, limit: 500)
   }
   var callableNumbers: [String] { numbers.filter { Person(phone: $0).dialDigits != nil } }
   var usableEmails: [String] { addresses.filter { Person(email: $0).mailAddress != nil } }
@@ -135,7 +156,13 @@ enum Directory {
   }
   static func visible(_ all: [Person], _ query: String, _ stars: Bool = false) -> [Person] {
     all.filter { c in
-      (!stars || c.favorite) && matches([c.name, c.organization] + c.addresses + c.numbers + (c.labels ?? []), phoneNumbers: c.numbers, query: query)
+      if stars && !c.favorite { return false }
+      var fields = [c.name, c.organization]
+      fields.append(contentsOf: c.additionalProfileFields)
+      fields.append(contentsOf: c.addresses)
+      fields.append(contentsOf: c.numbers)
+      fields.append(contentsOf: c.labels ?? [])
+      return matches(fields, phoneNumbers: c.numbers, query: query)
     }
     .sorted { a, b in
       a.name.folded == b.name.folded
@@ -169,7 +196,13 @@ enum LocalMaintenance {
     guard var winner = rows.first, rows.count > 1,
           rows.allSatisfy({ $0.name == winner.name && ($0.organization.isEmpty || winner.organization.isEmpty || $0.organization == winner.organization) }) else { return nil }
     let organizations = Set(rows.map(\.organization).filter { !$0.isEmpty })
-    guard organizations.count <= 1 else { return nil }
+    let titles = Set(rows.compactMap(\.title).filter { !$0.isEmpty })
+    let departments = Set(rows.compactMap(\.department).filter { !$0.isEmpty })
+    let birthdays = Set(rows.compactMap(\.birthday).filter { !$0.isEmpty })
+    let websites = Set(rows.compactMap(\.website).filter { !$0.isEmpty })
+    let addressesOfRecord = Set(rows.compactMap(\.address).filter { !$0.isEmpty })
+    guard organizations.count <= 1, titles.count <= 1, departments.count <= 1,
+          birthdays.count <= 1, websites.count <= 1, addressesOfRecord.count <= 1 else { return nil }
     // An identical name can belong to different people. Demand a contact detail
     // present in every record before exposing a merge action.
     func identity(_ row: Person) -> Set<String> {
@@ -184,6 +217,8 @@ enum LocalMaintenance {
     }
     let numbers = unique(rows.flatMap(\.numbers)), addresses = unique(rows.flatMap(\.addresses))
     winner.organization = organizations.first ?? ""
+    winner.title = titles.first; winner.department = departments.first; winner.birthday = birthdays.first
+    winner.website = websites.first; winner.address = addressesOfRecord.first
     winner.phone = numbers.first ?? ""; winner.alternatePhones = Array(numbers.dropFirst())
     winner.email = addresses.first ?? ""; winner.alternateEmails = Array(addresses.dropFirst())
     winner.note = unique(rows.map(\.note).filter { !$0.isEmpty }).joined(separator: "\n")
@@ -256,7 +291,7 @@ enum PortableContacts {
     guard data.count <= maxBytes,
           let raw = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
           !raw.isEmpty, raw.count <= maxRows else { throw BookError.invalid }
-    let keys: Set<String> = ["id", "name", "organization", "phone", "email", "note", "favorite", "alternatePhones", "alternateEmails", "labels"]
+    let keys: Set<String> = ["id", "name", "organization", "phone", "email", "note", "favorite", "alternatePhones", "alternateEmails", "labels", "title", "department", "birthday", "website", "address"]
     guard raw.allSatisfy({ Set($0.keys).isSubset(of: keys) }) else { throw BookError.invalid }
     let rows = try JSONDecoder().decode([Person].self, from: data)
     guard rows.allSatisfy(\.valid), Set(rows.map(\.id)).count == rows.count else { throw BookError.invalid }

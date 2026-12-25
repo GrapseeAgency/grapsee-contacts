@@ -452,10 +452,10 @@ private enum HomeFilter: Hashable {
 private enum ContactSource: String, CaseIterable { case all = "All sources", local = "Grapsee local", device = "Device read-only" }
 private enum DirectoryPage: String {
   case home, search, favorites, groups, manage, duplicates, backup, deleted, card, deviceDetail
-  case account, general, sources, appearance, privacy, help, filters, cardSelection, favoriteManagement, pinManagement, labelManagement, labelMembers, labelForm, accountInfo
+  case account, general, sources, appearance, privacy, help, filters, cardSelection, favoriteManagement, pinManagement, labelManagement, labelMembers, labelForm, accountInfo, duplicateComparison
   var isSettings: Bool {
     switch self {
-    case .account, .general, .sources, .appearance, .privacy, .help, .filters, .cardSelection, .favoriteManagement, .pinManagement, .labelManagement, .labelMembers, .labelForm, .accountInfo, .deviceDetail: return true
+    case .account, .general, .sources, .appearance, .privacy, .help, .filters, .cardSelection, .favoriteManagement, .pinManagement, .labelManagement, .labelMembers, .labelForm, .accountInfo, .deviceDetail, .duplicateComparison: return true
     default: return false
     }
   }
@@ -478,6 +478,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @AppStorage("contacts.homeFavorites") private var showHomeFavorites = true
   @State private var source: ContactSource = .all
   @State private var selectedMergeRows: [Person] = []
+  @State private var comparisonIDs: Set<UUID> = []
   @State private var pendingEraseIDs: Set<UUID> = []
   @State private var importDisclosure = ""
   @State private var backupToDelete: UUID?
@@ -618,7 +619,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         guard data.count <= PortableContacts.maxBytes else { throw BookError.invalid }
         if url.pathExtension.lowercased() == "vcf" {
           pendingImport = try ContactTransfer.importVCards(data)
-          importDisclosure = "vCard copies name, organization, numbers and addresses only. Other vCard properties and labels are not copied."
+          importDisclosure = "vCard copies name, organization, phone numbers and email addresses only. Job title, department, birthday, website, postal address, notes, favorites and labels are not imported from vCards. Use Grapsee JSON to preserve all local fields."
         } else {
           pendingImport = try PortableContacts.decodeJSON(data)
           importDisclosure = "All supported Grapsee contact fields are copied with new local identifiers."
@@ -1115,16 +1116,25 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     tab("Settings", "gearshape", false) { openPage(.account) }
   }
 
+  @ViewBuilder private func selectedTabGlyph(_ name: String, selected: Bool) -> some View {
+    if selected && name == "person.crop.rectangle.fill" {
+      Image(systemName: "person.crop.rectangle.fill").font(.system(size: 22, weight: .medium)).foregroundStyle(palette.blue).accessibilityHidden(true)
+    } else if selected && name == "person.2" {
+      Image(systemName: "person.2.fill").font(.system(size: 22, weight: .medium)).foregroundStyle(palette.blue).accessibilityHidden(true)
+    } else if selected && name == "briefcase" {
+      Image(systemName: "briefcase.fill").font(.system(size: 22, weight: .medium)).foregroundStyle(palette.blue).accessibilityHidden(true)
+    } else { ContactGlyph(name: name, size: 21, color: selected ? palette.blue : palette.subtle) }
+  }
   private func tab(_ title: String, _ icon: String, _ selected: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       if textSize.isAccessibilitySize {
         HStack(spacing: 6) {
-          ContactGlyph(name: icon, size: 21, color: selected ? palette.blue : palette.subtle)
+          selectedTabGlyph(icon, selected: selected)
           Text(title).font(.caption2).fixedSize(horizontal: true, vertical: true)
         }.padding(.horizontal, 8).frame(minHeight: 44)
       } else {
         VStack(spacing: 3) {
-          ContactGlyph(name: icon, size: 21, color: selected ? palette.blue : palette.subtle)
+          selectedTabGlyph(icon, selected: selected)
           Text(title).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
         }.frame(maxWidth: .infinity, minHeight: 44)
       }
@@ -1239,11 +1249,12 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     case .email:
       fields = emails
     case .company:
-      fields = [row.organization]
+      fields = [row.organization] + (row.local?.workContext ?? [])
     case .notes:
       fields = [row.local?.note ?? ""]
     case .all, .favorites:
       fields = [row.name, row.organization]
+      fields.append(contentsOf: row.local?.additionalProfileFields ?? [])
       fields.append(contentsOf: row.labels)
       fields.append(contentsOf: numbers)
       fields.append(contentsOf: emails)
@@ -1383,6 +1394,22 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     }.buttonStyle(.plain)
   }
 
+  private func groupListRow(_ name: String, sourceLabel: String, count: Int, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        ContactGlyph(name: "tag", size: 19, color: palette.ink).frame(width: 24)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(name).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+          Text("\(count) members · " + sourceLabel).font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 0)
+        if !textSize.isAccessibilitySize { Text("\(count)").font(.subheadline).foregroundStyle(palette.subtle).accessibilityHidden(true) }
+        ContactGlyph(name: "chevron.right", size: 11, color: palette.subtle)
+      }.padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.65).padding(.leading, 44).allowsHitTesting(false) }
+  }
+
   private var groupsPage: some View {
     VStack(spacing: 0) {
       pageHeader("Groups & Labels", "\(groups.count) labels · \(all.count) contacts") {
@@ -1410,14 +1437,21 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           sectionTitle("LOCAL LABELS & LISTS (\(list.count))")
           sheetCard {
             ForEach(list, id: \.self) { name in
-              lineRow("tag", name, "\(filtered(.group(name)).count) members") { navigate(.home); filter = .group(name) }
+              groupListRow(name, sourceLabel: "Local label", count: book.people.filter { ($0.labels ?? []).contains(name) }.count) {
+                navigate(.home); source = .local; filter = .group(name)
+              }
             }
-            lineRow("tag", "Unlabeled Contacts", "\(filtered(.unlabeled).count) contacts") { navigate(.home); filter = .unlabeled }
+            groupListRow("Unlabeled Contacts", sourceLabel: "Contacts without any label", count: filtered(.unlabeled).count) {
+              let previousSource = source
+              navigate(.home); source = previousSource; filter = .unlabeled
+            }
           }
           if !deviceList.isEmpty {
             sectionTitle("DEVICE GROUPS · READ ONLY")
             sheetCard { ForEach(deviceList, id: \.self) { name in
-              lineRow("tag", name, "\(device.people.filter { $0.labels.contains(name) }.count) device members") { navigate(.home); source = .device; filter = .deviceGroup(name) }
+              groupListRow(name, sourceLabel: "Device group · read only", count: device.people.filter { $0.labels.contains(name) }.count) {
+                navigate(.home); source = .device; filter = .deviceGroup(name)
+              }
             } }
           }
           sectionTitle("ACTIONS")
@@ -1477,6 +1511,12 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
               Text("\(candidates.count) matching-name groups. Review before merging shared numbers or emails.").font(.caption).foregroundStyle(palette.subtle)
             }
             Spacer(minLength: 0)
+            if let first = candidates.first {
+              Button { reviewDuplicates(first) } label: {
+                Text("Review").font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 10)
+                  .frame(minHeight: 44).background(Color(red: 0.13, green: 0.34, blue: 0.76), in: RoundedRectangle(cornerRadius: 8))
+              }.buttonStyle(.plain).accessibilityIdentifier("contacts-duplicate-review-first")
+            }
           }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.selected.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
             .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.blue.opacity(0.32), lineWidth: 0.7) }
@@ -1487,8 +1527,8 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
               HStack {
                 Text("Duplicate group \(entry.offset + 1) · Same name").font(.headline)
                 Spacer()
-                Button("Merge") { pendingMerge = Set(group.map(\.id)); selectedMergeRows = group; confirmMerge = true }
-                  .buttonStyle(.borderedProminent).disabled(!canMerge(group))
+                Button("Review") { reviewDuplicates(group) }
+                  .buttonStyle(.borderedProminent)
               }.padding(10)
               ForEach(group) { person in
                 Button { path.append(person.id) } label: {
@@ -1504,7 +1544,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
                 Divider().background(palette.line)
               }
               HStack {
-                Text(canMerge(group) ? "Tap a record to compare" : "Separate review required").font(.caption).foregroundStyle(palette.subtle)
+                Button("View detail comparison") { reviewDuplicates(group) }.font(.caption.weight(.medium))
                 Spacer()
                 Button("Ignore") { ignored.insert(group[0].id.uuidString) }
               }.padding(12)
@@ -1520,6 +1560,52 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       }
     }
   }
+  private func reviewDuplicates(_ group: [Person]) {
+    comparisonIDs = Set(group.map(\.id))
+    openPage(.duplicateComparison)
+  }
+
+  private func comparisonFields(_ person: Person) -> [(String, String)] {
+    [
+      ("Organization", person.organization), ("Job title", person.title ?? ""),
+      ("Department", person.department ?? ""), ("Phone numbers", person.numbers.joined(separator: "\n")),
+      ("Email addresses", person.addresses.joined(separator: "\n")), ("Birthday", person.birthday ?? ""),
+      ("Website", person.website ?? ""), ("Address", person.address ?? ""), ("Notes", person.note),
+      ("Labels", (person.labels ?? []).joined(separator: " · ")), ("Favorite", person.favorite ? "Yes" : "No")
+    ]
+  }
+
+  private var duplicateComparisonPage: some View {
+    let group = book.people.filter { comparisonIDs.contains($0.id) }.sorted { $0.id.uuidString < $1.id.uuidString }
+    let canCombine = group.count == comparisonIDs.count && canMerge(group)
+    return settingsScreen("Compare Duplicates") {
+      settingsGroup("Review") {
+        settingsRow(canCombine ? "Compatible local records" : "Separate review required",
+                    canCombine ? "A shared identity and compatible profile fields allow a confirmed merge." : "Conflicting fields, missing shared identity, changed records or profile/pin selections prevent a safe merge.",
+                    icon: "person.2", id: "contacts-comparison-status")
+      }
+      ForEach(Array(group.enumerated()), id: \.offset) { entry in
+        let person = entry.element
+        settingsGroup("Record \(entry.offset + 1) · Local") {
+          settingsRow(person.name, "Private Grapsee contact", icon: "person.crop.circle", id: "contacts-comparison-record-" + person.id.uuidString) { path.append(person.id) }
+          ForEach(Array(comparisonFields(person).enumerated()), id: \.offset) { field in
+            if !field.element.1.isEmpty {
+              settingsDivider
+              settingsRow(field.element.0, field.element.1, id: "contacts-comparison-field-" + String(entry.offset) + "-" + String(field.offset))
+            }
+          }
+        }
+      }
+      Button {
+        pendingMerge = Set(group.map(\.id)); selectedMergeRows = group; confirmMerge = true
+      } label: {
+        Text("Merge reviewed records").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+          .foregroundStyle(.white).background(Color(red: 0.13, green: 0.34, blue: 0.76), in: RoundedRectangle(cornerRadius: 9))
+      }.buttonStyle(.plain).disabled(!canCombine).opacity(canCombine ? 1 : 0.5)
+        .accessibilityIdentifier("contacts-comparison-merge")
+    }
+  }
+
   private func export(_ format: UTType) {
     do {
       if format == .vCard { output = ContactExport(data: Data(ContactTransfer.vCard(book.people).utf8)) }
@@ -1569,7 +1655,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           }
           sectionTitle("EXPORT CONTACTS")
           sheetCard {
-            lineRow("square.and.arrow.up", "Export to .vcf (vCard)", "Contact card fields only; notes, favorites and labels omitted") { export(.vCard) }
+            lineRow("square.and.arrow.up", "Export to .vcf (vCard)", "Name, organization, phone and email only; other profile fields, notes, favorites and labels omitted") { export(.vCard) }
             lineRow("doc.text", "Export to CSV Spreadsheet", "Readable table; JSON is the restorable record format") { export(.commaSeparatedText) }
             lineRow("square.and.arrow.up", "Share All Contacts", "Save a portable JSON file with all local contact fields; no shared link") { export(.json) }
             lineRow("simcard", "Export to SIM Card", "Not exposed to this iPhone app")
@@ -1659,6 +1745,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     case .labelMembers: return AnyView(labelMembersPage)
     case .labelForm: return AnyView(labelFormPage)
     case .accountInfo: return AnyView(accountInfoPage)
+    case .duplicateComparison: return AnyView(duplicateComparisonPage)
     default: return AnyView(EmptyView())
     }
   }
@@ -2254,39 +2341,265 @@ private struct DeviceDetails: View {
   let palette: HomePalette
   let canAct: () -> Bool
   let onBack: () -> Void
-  @Environment(\.openURL) var openURL
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      HStack {
-        Text(row.name).font(.title.weight(.semibold))
-        Spacer()
-        Button("Back") { onBack() }
+  @Environment(\.openURL) private var openURL
+  @Environment(\.dynamicTypeSize) private var textSize
+  @State private var choice: DeviceAction?
+  @State private var showFailure = false
+
+  private enum DeviceAction {
+    case call, message, email
+    var glyph: String {
+      switch self {
+      case .call: return "phone"
+      case .message: return "bubble.left"
+      case .email: return "envelope"
       }
-      Text("Device contact · read only").foregroundStyle(palette.subtle)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          if !row.organization.isEmpty { Text(row.organization) }
-          ForEach(Array(row.numbers.enumerated()), id: \.offset) { item in
-            Text(item.element).textSelection(.enabled)
-            if let number = Person(phone: item.element).dialDigits {
-              Button("Open phone app") { if canAct(), let url = URL(string: "tel:" + number) { openURL(url) } else { onBack() } }
-              Button("Compose message") { if canAct(), let url = URL(string: "sms:" + number) { openURL(url) } else { onBack() } }
-            }
-          }
-          ForEach(Array(row.emails.enumerated()), id: \.offset) { item in
-            Text(item.element).textSelection(.enabled)
-            if let email = Person(email: item.element).mailAddress {
-              Button("Compose email") {
-                var c = URLComponents(); c.scheme = "mailto"; c.path = email
-                if canAct(), let url = c.url { openURL(url) } else { onBack() }
-              }
-            }
+    }
+    var title: String {
+      switch self {
+      case .call: return "Call"
+      case .message: return "Message"
+      case .email: return "Email"
+      }
+    }
+    var scheme: String {
+      switch self {
+      case .call: return "tel"
+      case .message: return "sms"
+      case .email: return "mailto"
+      }
+    }
+  }
+
+  private var validNumbers: [String] {
+    Array(Set(row.numbers.filter { Person(phone: $0).dialDigits != nil })).sorted()
+  }
+  private var validEmails: [String] {
+    Array(Set(row.emails.filter { Person(email: $0).mailAddress != nil })).sorted()
+  }
+  private func options(_ action: DeviceAction) -> [String] {
+    action == .email ? validEmails : validNumbers
+  }
+  private func begin(_ action: DeviceAction) {
+    guard canAct() else { onBack(); return }
+    let values = options(action)
+    if values.count == 1, let value = values.first { handoff(action, value) }
+    else if !values.isEmpty { choice = action }
+  }
+  private func handoff(_ action: DeviceAction, _ value: String) {
+    choice = nil
+    // Recheck the current authorization and snapshot immediately before
+    // each explicit user action. Never use stale values after revocation.
+    guard canAct(), options(action).contains(value) else { onBack(); return }
+    let verified: String?
+    switch action {
+    case .call, .message: verified = Person(phone: value).dialDigits
+    case .email: verified = Person(email: value).mailAddress
+    }
+    guard let verified else { return }
+    var components = URLComponents()
+    components.scheme = action.scheme
+    components.path = verified
+    guard let url = components.url else { return }
+    openURL(url) { accepted in
+      if !accepted && canAct() { showFailure = true }
+    }
+  }
+
+  private var avatar: some View {
+    let initials = Person(name: row.name).initials
+    let index = row.name.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 3 }
+    let backgrounds: [Color] = palette.dark
+      ? [palette.selected, Color(red: 0.20, green: 0.29, blue: 0.24), Color(red: 0.31, green: 0.26, blue: 0.19)]
+      : [Color(red: 0.79, green: 0.87, blue: 0.96), Color(red: 0.82, green: 0.92, blue: 0.85), Color(red: 0.98, green: 0.89, blue: 0.70)]
+    let inks: [Color] = palette.dark
+      ? [palette.blue, Color(red: 0.65, green: 0.85, blue: 0.72), Color(red: 0.96, green: 0.82, blue: 0.58)]
+      : [Color(red: 0.16, green: 0.33, blue: 0.57), Color(red: 0.16, green: 0.40, blue: 0.30), Color(red: 0.48, green: 0.32, blue: 0.09)]
+    return ZStack {
+      Circle().fill(backgrounds[index])
+      if let data = row.thumbnail, let image = UIImage(data: data) {
+        Image(uiImage: image).resizable().scaledToFill()
+      } else {
+        Text(initials).font(.system(size: 31, weight: .semibold)).foregroundStyle(inks[index])
+      }
+    }.frame(width: 68, height: 68).clipShape(Circle())
+      .padding(4).overlay { Circle().strokeBorder(palette.line, lineWidth: 1) }.accessibilityHidden(true)
+  }
+
+  private var header: some View {
+    HStack(spacing: 7) {
+      Button(action: onBack) {
+        ContactGlyph(name: "chevron.left", size: 19, color: palette.ink).frame(width: 44, height: 44)
+      }.buttonStyle(.plain).accessibilityLabel("Back").accessibilityIdentifier("contacts-device-detail-back")
+      Spacer(minLength: 4)
+      Label("Read only", systemImage: "lock").font(.caption).foregroundStyle(palette.subtle)
+      Spacer(minLength: 4)
+      Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+    }.padding(.horizontal, 8).frame(maxWidth: 560).frame(maxWidth: .infinity)
+  }
+  private var identity: some View {
+    VStack(spacing: 4) {
+      avatar
+      Text(row.name).font(.title2.weight(.bold)).multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+      if !row.organization.isEmpty {
+        Text(row.organization).font(.subheadline).foregroundStyle(palette.subtle)
+          .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+      }
+      Label("Device contact · read only", systemImage: "lock.shield")
+        .font(.caption).foregroundStyle(palette.blue).padding(7)
+        .background(palette.selected, in: Capsule())
+    }.frame(maxWidth: .infinity)
+  }
+  private func actionTile(_ action: DeviceAction) -> some View {
+    let enabled = !options(action).isEmpty
+    return Button { begin(action) } label: {
+      VStack(spacing: 5) {
+        ContactGlyph(name: action.glyph, size: 19, color: action == .call ? .white : palette.blue)
+          .frame(width: 35, height: 35)
+          .background(action == .call ? palette.blue : palette.selected, in: Circle())
+        Text(action.title).font(.caption).multilineTextAlignment(.center)
+      }.frame(maxWidth: .infinity, minHeight: 48).padding(.vertical, 2).contentShape(Rectangle())
+    }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.48)
+      .accessibilityIdentifier("contacts-device-action-" + action.title.lowercased())
+  }
+  private var videoUnavailable: some View {
+    VStack(spacing: 5) {
+      ContactGlyph(name: "video", size: 19, color: palette.subtle).frame(width: 35, height: 35)
+        .background(palette.card, in: Circle())
+      Text("Video").font(.caption).foregroundStyle(palette.subtle)
+      Text("Unavailable").font(.caption2).foregroundStyle(palette.subtle).multilineTextAlignment(.center)
+    }.frame(maxWidth: .infinity, minHeight: 48)
+      .accessibilityElement(children: .combine)
+  }
+  @ViewBuilder private var actionTiles: some View {
+    actionTile(.call)
+    actionTile(.message)
+    videoUnavailable
+    actionTile(.email)
+  }
+  private var actionPanel: some View {
+    Group {
+      if textSize.isAccessibilitySize {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) { actionTiles }
+      } else {
+        HStack(alignment: .top, spacing: 4) { actionTiles }
+      }
+    }.padding(10).background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+      .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.7).allowsHitTesting(false) }
+      .shadow(color: .black.opacity(0.035), radius: 1, y: 1)
+  }
+  private func section(_ name: String) -> some View {
+    Text(name).font(.caption.weight(.medium)).foregroundStyle(palette.subtle)
+      .padding(.horizontal, 13).padding(.top, 12).padding(.bottom, 4)
+      .accessibilityAddTraits(.isHeader)
+  }
+  private func rowAction(_ action: DeviceAction, _ value: String) -> some View {
+    Button { handoff(action, value) } label: {
+      ContactGlyph(name: action.glyph, size: 19, color: palette.ink).frame(width: 44, height: 44)
+    }.buttonStyle(.plain).accessibilityLabel(action.title + " " + value)
+  }
+  private func field<Actions: View>(_ glyph: String, value: String, @ViewBuilder actions: () -> Actions) -> some View {
+    Group {
+      if textSize.isAccessibilitySize {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(value).font(.body).fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 4) {
+            ContactGlyph(name: glyph, size: 19, color: palette.subtle)
+            Spacer(minLength: 0)
+            actions()
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        HStack(spacing: 10) {
+          ContactGlyph(name: glyph, size: 19, color: palette.ink).frame(width: 24)
+          Text(value).font(.body).fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 2)
+          actions()
+        }
       }
-      Spacer(minLength: 0)
-    }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(palette.paper.ignoresSafeArea()).foregroundStyle(palette.ink)
+    }.padding(.horizontal, 12).padding(.vertical, 5).frame(minHeight: 44)
+      .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 46).allowsHitTesting(false) }
+  }
+  private var phoneFields: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      section("PHONE NUMBERS")
+      if row.numbers.isEmpty { field("phone", value: "No phone numbers") { EmptyView() } }
+      ForEach(Array(row.numbers.enumerated()), id: \.offset) { entry in
+        field("phone", value: entry.element) {
+          if validNumbers.contains(entry.element) {
+            rowAction(.call, entry.element)
+            rowAction(.message, entry.element)
+          }
+        }
+      }
+    }
+  }
+  private var emailFields: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      section("EMAIL ADDRESSES")
+      if row.emails.isEmpty { field("envelope", value: "No email addresses") { EmptyView() } }
+      ForEach(Array(row.emails.enumerated()), id: \.offset) { entry in
+        field("envelope", value: entry.element) {
+          if validEmails.contains(entry.element) { rowAction(.email, entry.element) }
+        }
+      }
+    }
+  }
+  private var organizationFields: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      section("ORGANIZATION & WORK")
+      field("briefcase", value: row.organization.isEmpty ? "No organization" : row.organization) { EmptyView() }
+      section("LABELS & GROUPS")
+      field("tag", value: row.labels.isEmpty ? (row.labelsKnown ? "Unlabeled" : "Group information unavailable") : row.labels.joined(separator: " · ")) { EmptyView() }
+      if !row.labelsKnown && !row.labels.isEmpty {
+        Text("Only available device group information is shown.").font(.caption).foregroundStyle(palette.subtle)
+          .padding(.horizontal, 12).padding(.vertical, 6)
+      }
+    }
+  }
+  private var fieldsPanel: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      phoneFields
+      emailFields
+      organizationFields
+      Label("Read-only device entry. The Grapsee local address book is separate.", systemImage: "lock.shield")
+        .font(.caption).foregroundStyle(palette.subtle).padding(12)
+    }.background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+      .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.7).allowsHitTesting(false) }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      header
+      ScrollView {
+        VStack(spacing: 12) {
+          identity
+          actionPanel
+          fieldsPanel
+        }.padding(.horizontal, 15).padding(.vertical, 12)
+          .frame(maxWidth: 560).frame(maxWidth: .infinity)
+      }
+    }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.ink).tint(palette.blue)
+      .accessibilityHidden(choice != nil || showFailure).disabled(choice != nil || showFailure)
+      .overlay { actionDialog }
+      .onAppear { if !canAct() { onBack() } }
+  }
+
+  @ViewBuilder private var actionDialog: some View {
+    if let action = choice {
+      TactileCard(title: action == .email ? "Choose an email address" : "Choose a number",
+                  detail: "Open the system app with the selected value.", palette: palette, cancel: { choice = nil }) {
+        ForEach(options(action), id: \.self) { value in
+          TactileAction(title: value, glyph: action.glyph, palette: palette, action: { handoff(action, value) })
+        }
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: { choice = nil })
+      }
+    } else if showFailure {
+      TactileCard(title: "Action unavailable", detail: "No app accepted this action on the device.", palette: palette, cancel: { showFailure = false }) {
+        TactileAction(title: "OK", glyph: "checkmark", palette: palette, action: { showFailure = false }, primary: true)
+      }
+    }
   }
 }
 
@@ -2332,8 +2645,12 @@ private enum ContactTransfer {
       let control = value.first.map { $0 == "\t" || $0 == "\r" || $0 == "\n" } ?? false
       return "\"" + ((unsafe || control) ? "'" + value : value).replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
-    return (["Name,Organization,Phone,Email,Notes,Labels,Favorite"] + people.map { person in
-      [person.name, person.organization, person.numbers.joined(separator: " | "), person.addresses.joined(separator: " | "), person.note, (person.labels ?? []).joined(separator: " | "), person.favorite ? "Yes" : "No"].map(cell).joined(separator: ",")
+    return (["Name,Organization,Phone,Email,Notes,Labels,Favorite,Job Title,Department,Birthday,Website,Address"] + people.map { person in
+      var cells = [person.name, person.organization, person.numbers.joined(separator: " | "), person.addresses.joined(separator: " | "), person.note]
+      cells.append((person.labels ?? []).joined(separator: " | "))
+      cells.append(person.favorite ? "Yes" : "No")
+      cells.append(contentsOf: [person.title ?? "", person.department ?? "", person.birthday ?? "", person.website ?? "", person.address ?? ""])
+      return cells.map(cell).joined(separator: ",")
     }).joined(separator: "\r\n")
   }
   static func importVCards(_ data: Data) throws -> [Person] {
@@ -2381,7 +2698,8 @@ struct DetailView: View {
   private func title(_ value: String) -> some View {
     Text(value).font(.caption.weight(.medium)).foregroundStyle(palette.subtle).padding(.top, 12).padding(.horizontal, 14)
   }
-  private func dataRow(_ icon: String, _ value: String, _ detail: String? = nil, action: (() -> Void)? = nil) -> some View {
+  private func dataRow(_ icon: String, _ value: String, _ detail: String? = nil,
+                       actionGlyph: String? = nil, actionLabel: String? = nil, action: (() -> Void)? = nil) -> some View {
     Group {
       if textSize.isAccessibilitySize {
         VStack(alignment: .leading, spacing: 5) {
@@ -2389,7 +2707,7 @@ struct DetailView: View {
           HStack {
             Image(systemName: icon).font(.title3).accessibilityHidden(true)
             Spacer(minLength: 2)
-            if let action { self.icon(myCard ? "document.on.document" : icon, myCard ? "Copy" : "Open", action: action) }
+            if let action { self.icon(actionGlyph ?? (myCard ? "document.on.document" : icon), actionLabel ?? (myCard ? "Copy" : "Open"), action: action) }
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       } else {
@@ -2397,7 +2715,7 @@ struct DetailView: View {
           Image(systemName: icon).font(.title3).frame(width: 24)
           detailValue(value, detail: detail)
           Spacer(minLength: 2)
-          if let action { self.icon(myCard ? "document.on.document" : icon, myCard ? "Copy" : "Open", action: action) }
+          if let action { self.icon(actionGlyph ?? (myCard ? "document.on.document" : icon), actionLabel ?? (myCard ? "Copy" : "Open"), action: action) }
         }
       }
     }.padding(.horizontal, 14).padding(.vertical, 5)
@@ -2502,7 +2820,10 @@ struct DetailView: View {
               .frame(width: 68, height: 68).background(palette.selected, in: Circle())
               .padding(4).overlay { Circle().stroke(palette.line, lineWidth: 1) }
             Text(person.name).font(.title2.weight(.bold)).multilineTextAlignment(.center)
-            if !person.organization.isEmpty { Text("Local · " + person.organization).font(.subheadline).foregroundStyle(palette.subtle).multilineTextAlignment(.center) }
+            if !person.organization.isEmpty || !(person.title ?? "").isEmpty {
+              Text((["Local"] + [person.title ?? "", person.organization].filter { !$0.isEmpty }).joined(separator: " · "))
+                .font(.subheadline).foregroundStyle(palette.subtle).multilineTextAlignment(.center)
+            }
             if myCard { Text("My Profile Card · Local").font(.caption).padding(7).background(palette.selected, in: Capsule()).foregroundStyle(palette.blue) }
             else if person.favorite || !(person.labels ?? []).isEmpty {
               ViewThatFits(in: .horizontal) {
@@ -2534,12 +2855,25 @@ struct DetailView: View {
               })
             }
             title(myCard ? "WORK & ORGANIZATIONS" : "ORGANIZATION & WORK")
-            dataRow("briefcase", person.organization.isEmpty ? "No organization" : person.organization)
-            if myCard {
+            dataRow("briefcase", person.organization.isEmpty ? "No organization" : person.organization,
+                    person.workContext.isEmpty ? nil : person.workContext.joined(separator: " · "),
+                    actionGlyph: "chevron.right", actionLabel: "Edit work details", action: edit)
+            if myCard || !(person.birthday ?? "").isEmpty || !(person.website ?? "").isEmpty || !(person.address ?? "").isEmpty {
               title("PERSONAL DETAILS & SOCIALS")
-              dataRow("birthday.cake", "Birthday", "Not added")
-              dataRow("globe", "Website & Social", "Not added")
-              dataRow("location", "Office Location", "Not added")
+              if myCard || !(person.birthday ?? "").isEmpty {
+                dataRow("birthday.cake", "Birthday", person.birthday ?? "Not added",
+                        actionGlyph: "chevron.right", actionLabel: "Edit birthday", action: edit)
+              }
+              if myCard || !(person.website ?? "").isEmpty {
+                dataRow("globe", "Website & Social", person.website ?? "Not added",
+                        actionGlyph: "chevron.right", actionLabel: "Edit website", action: edit)
+              }
+              if myCard || !(person.address ?? "").isEmpty {
+                dataRow("location", "Address", person.address ?? "Not added",
+                        actionGlyph: "chevron.right", actionLabel: "Edit address", action: edit)
+              }
+            }
+            if myCard {
               title("MY QR CODE PREVIEW")
               Button { startSharing() } label: {
                 HStack {
@@ -2726,7 +3060,7 @@ struct DetailView: View {
       palette.line.frame(height: 0.65).accessibilityHidden(true)
       ScrollView {
         VStack(alignment: .leading, spacing: 15) {
-          Text("Choose only the fields you want to share. Name is included. Notes and labels are excluded.")
+          Text("Choose only the fields you want to share. Name is included. Job title, department, birthday, website, postal address, notes and labels are excluded.")
             .font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
           selectedFieldChoices
           selectedShareActions
@@ -2840,6 +3174,38 @@ struct EditView: View {
       }
     }
   }
+  private func localField(_ keyPath: WritableKeyPath<Person, String?>) -> Binding<String> {
+    Binding(get: { draft[keyPath: keyPath] ?? "" }, set: { draft[keyPath: keyPath] = $0 })
+  }
+  private var workFields: some View {
+    card("Work & organization") {
+      fieldRow("briefcase") {
+        TextField("Job title", text: localField(\.title)).accessibilityIdentifier("contact-job-title")
+      }
+      separator
+      fieldRow("person.2") {
+        TextField("Department", text: localField(\.department)).accessibilityIdentifier("contact-department")
+      }
+    }
+  }
+  private var personalFields: some View {
+    card("Personal details · local only") {
+      fieldRow("birthday.cake") {
+        TextField("Birthday", text: localField(\.birthday)).accessibilityIdentifier("contact-birthday")
+      }
+      separator
+      fieldRow("globe") {
+        TextField("Website & Social", text: localField(\.website))
+          .textInputAutocapitalization(.never).autocorrectionDisabled()
+          .accessibilityIdentifier("contact-website")
+      }
+      separator
+      fieldRow("location") {
+        TextField("Address", text: localField(\.address), axis: .vertical).lineLimit(2...5)
+          .accessibilityIdentifier("contact-address")
+      }
+    }
+  }
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
@@ -2855,13 +3221,15 @@ struct EditView: View {
         VStack(alignment: .leading, spacing: 15) {
           primaryFields
           additionalFields
+          workFields
+          personalFields
           card("Notes") {
             fieldRow("square.and.pencil") {
               TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(3...8)
             }
           }
           if !draft.name.cleaned.isEmpty && !draft.trimmed.valid {
-            Text("Shorten a field: name 120, organization 160, phone 80, email 254, notes 2,000.").font(.caption).foregroundStyle(palette.subtle)
+            Text("Shorten a field: name 120; organization, job title and department 160; birthday and phone 80; email 254; website and address 500; notes 2,000.").font(.caption).foregroundStyle(palette.subtle)
           }
         }.padding(.horizontal, 14).padding(.top, 13).padding(.bottom, 20)
           .frame(maxWidth: 560).frame(maxWidth: .infinity)

@@ -212,4 +212,54 @@ final class DirectoryTests: XCTestCase {
     array[0]["unknownPrivateField"] = "must not disappear"
     XCTAssertThrowsError(try PortableContacts.decodeJSON(JSONSerialization.data(withJSONObject: array)))
   }
+
+  func testLegacyV1AndCompleteLocalProfileRoundTrip() throws {
+    let file = temp()
+    defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+    let legacy = Person(name: "Legacy fixture", phone: "12025550142")
+    let original = try JSONEncoder().encode(BookFile.Document(version: 1, contacts: [legacy]))
+    XCTAssertFalse(String(decoding: original, as: UTF8.self).contains("\"birthday\""))
+    try file.write([legacy])
+    XCTAssertEqual(try file.read().first, legacy)
+    var profile = legacy
+    profile.title = "  Fixture Engineer  "
+    profile.department = "Studio"
+    profile.birthday = "October 14"
+    profile.website = "example.invalid/profile"
+    profile.address = "Synthetic Office, Test City"
+    let saved = try XCTUnwrap(Directory.put([legacy], profile).first)
+    XCTAssertEqual(saved.title, "Fixture Engineer")
+    XCTAssertEqual(saved.workContext, ["Fixture Engineer", "Studio"])
+    XCTAssertEqual(Directory.visible([saved], "Fixture Engineer"), [saved])
+    XCTAssertEqual(Directory.visible([saved], "October 14"), [saved])
+    XCTAssertEqual(try PortableContacts.decodeJSON(PortableContacts.encodeJSON([saved])), [saved])
+    let deleted = DeletedPerson(person: saved, deletedAt: Date())
+    let snapshot = LocalBackup(date: Date(), contacts: [saved])
+    try file.writeDocument(.init(version: 1, contacts: [], trash: [deleted], backups: [snapshot]))
+    let reopened = try file.readDocument()
+    XCTAssertEqual(reopened.trash?.first?.person, saved)
+    XCTAssertEqual(reopened.backups?.first?.contacts, [saved])
+  }
+
+  func testProfileMetadataBoundsAndMergeConflicts() throws {
+    let first = Person(name: "Same fixture", phone: "12025550142")
+    var second = Person(name: first.name, phone: first.phone)
+    second.title = "Engineer"; second.department = "Studio"; second.birthday = "October 14"
+    second.website = "example.invalid"; second.address = "Synthetic office"
+    let merged = try XCTUnwrap(LocalMaintenance.merge([first, second]))
+    XCTAssertEqual(merged.title, second.title)
+    XCTAssertEqual(merged.department, second.department)
+    XCTAssertEqual(merged.birthday, second.birthday)
+    XCTAssertEqual(merged.website, second.website)
+    XCTAssertEqual(merged.address, second.address)
+    let fields: [WritableKeyPath<Person, String?>] = [\.title, \.department, \.birthday, \.website, \.address]
+    for key in fields {
+      var conflicting = first; conflicting[keyPath: key] = "Different"
+      XCTAssertNil(LocalMaintenance.merge([conflicting, second]))
+      var tooLong = first; tooLong[keyPath: key] = String(repeating: "x", count: 501)
+      XCTAssertFalse(tooLong.valid)
+      var nul = first; nul[keyPath: key] = "Invalid\0value"
+      XCTAssertFalse(nul.valid)
+    }
+  }
 }

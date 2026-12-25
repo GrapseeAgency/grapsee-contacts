@@ -229,16 +229,26 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
             }
         }
     }else Column(Modifier.fillMaxSize().background(p.canvas).testTag("management-$page-page")) {
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
-            IconTap("back","Back",p.ink,enabled=!busy,action=back)
-            Text(title,Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=5.dp)){
+            val stacked=maxWidth<330.dp||LocalDensity.current.fontScale>1.2f
+            val actions:@Composable RowScope.()->Unit={
             when(page){
                 "duplicates"->IconTap("refresh","Rescan duplicates",p.ink,enabled=!busy){review.ignored=emptySet()}
-                "import"->IconTap("info","Backup information",p.ink){info="Local snapshots contain active private contacts only; they do not survive uninstall or clearing app data and do not include labels, pinned slots, My Card or Trash. Export JSON to a separately chosen file for a durable copy. Grapsee cloud sync, SIM access and secure-link sharing are unavailable."}
+                "import"->IconTap("info","Backup information",p.ink,enabled=!busy){info="Local snapshots contain active private contacts only; they do not survive uninstall or clearing app data and do not include labels, pinned slots, My Card or Trash. Export JSON to a separately chosen file for a durable copy. Grapsee cloud sync, SIM access and secure-link sharing are unavailable."}
                 else->TextButton(enabled=!busy&&actualIds.isNotEmpty(),onClick={purge(actualIds)}){Text("Empty Trash",color=if(actualIds.isEmpty())p.muted else Color(0xffb83536),fontWeight=FontWeight.Medium,fontSize=13.sp)}
             }
             IconTap("more","More management options",p.ink,enabled=!busy){navigate("manage")}
+            }
+            Column(Modifier.fillMaxWidth()){
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconTap("back","Back",p.ink,enabled=!busy,action=back)
+                    Text(title,Modifier.weight(1f),fontSize=18.sp,lineHeight=23.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+                    if(!stacked)actions.invoke(this)
+                }
+                if(stacked)Row(Modifier.fillMaxWidth().padding(start=48.dp),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically,content=actions)
+            }
         }
+        HorizontalDivider(thickness=.7.dp,color=p.rule)
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth(),color=p.cobalt)
         LazyColumn(Modifier.fillMaxWidth().weight(1f),state=review.scroll,contentPadding=PaddingValues(start=15.dp,end=15.dp,top=12.dp,bottom=20.dp),verticalArrangement=Arrangement.Top){
             when(page){
@@ -260,7 +270,7 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                                 val mergeAction:@Composable ()->Unit={
                                     Column(horizontalAlignment=Alignment.CenterHorizontally){
                                         MgButton("Merge All (${eligible.sumOf{it.rows.size}})",p,!busy&&eligible.isNotEmpty()){merge(eligible)}
-                                        Text("Saves ${eligible.sumOf{it.rows.size-1}} entries",fontSize=10.sp,color=p.muted)
+                                        Text(if(eligible.isEmpty())"No safe automatic merges"else"${eligible.size} groups • saves ${eligible.sumOf{it.rows.size-1}}",fontSize=10.sp,color=p.muted)
                                     }
                                 }
                                 if(stacked)Column{summary();Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){mergeAction()}}
@@ -275,16 +285,30 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                     items(groups,key={it.key}){g->
                         val number=groups.indexOf(g)+1;val candidate=mergeable(g)
                         MgCard(p,modifier=Modifier.padding(bottom=10.dp)){
-                            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                                Text("Duplicate group $number • ${g.reason}",Modifier.weight(1f),fontSize=12.sp,fontWeight=FontWeight.Medium,color=p.ink)
-                                MgButton("Merge",p,!busy&&candidate){merge(listOf(g))}
+                            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=3.dp)){
+                                val stacked=maxWidth<280.dp||LocalDensity.current.fontScale>1.2f
+                                val heading="Duplicate group $number • ${g.reason}"
+                                if(stacked)Column(Modifier.fillMaxWidth()){
+                                    Text(heading,Modifier.padding(top=5.dp),fontSize=12.sp,fontWeight=FontWeight.Medium,color=p.ink)
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){MgButton("Merge",p,!busy&&candidate){merge(listOf(g))}}
+                                }else Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically){
+                                    Text(heading,Modifier.weight(1f),fontSize=12.sp,fontWeight=FontWeight.Medium,color=p.ink)
+                                    MgButton("Merge",p,!busy&&candidate){merge(listOf(g))}
+                                }
                             }
                             MgDivider(p)
                             g.rows.forEach{c->MgPerson(c,p)}
                             MgDivider(p)
-                            Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                                TextButton(enabled=!busy,onClick={review.comparisonUnavailable=false;review.comparison=g.key;scope.launch{review.comparisonScroll.scrollToItem(0)}}){Text("View detail comparison",fontSize=11.sp,color=p.ink)}
-                                TextButton(enabled=!busy,onClick={review.ignored=review.ignored+g.key}){Text("Ignore",fontSize=11.sp,color=p.ink)}
+                            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=5.dp)){
+                                val stacked=maxWidth<285.dp||LocalDensity.current.fontScale>1.25f
+                                val compare:@Composable (Modifier)->Unit={modifier->
+                                    TextButton(modifier=modifier,enabled=!busy,onClick={review.comparisonUnavailable=false;review.comparison=g.key;scope.launch{review.comparisonScroll.scrollToItem(0)}}){Text("View detail comparison",fontSize=11.sp,color=p.ink)}
+                                }
+                                val ignore:@Composable (Modifier)->Unit={modifier->
+                                    TextButton(modifier=modifier,enabled=!busy,onClick={review.ignored=review.ignored+g.key}){Text("Ignore",fontSize=11.sp,color=p.ink)}
+                                }
+                                if(stacked)Column(Modifier.fillMaxWidth()){compare(Modifier.fillMaxWidth());ignore(Modifier.fillMaxWidth())}
+                                else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){compare(Modifier);ignore(Modifier)}
                             }
                         }
                     }
@@ -342,19 +366,32 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                         Column{
                             Column(Modifier.fillMaxWidth().contactCardSegment(p,i==0,i==backups.lastIndex)){
                                 if(i>0)MgDivider(p,42.dp)
-                                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(horizontal=12.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
-                                    Glyph("backup-history",p.ink,19);Spacer(Modifier.width(9.dp))
-                                    Column(Modifier.weight(1f).heightIn(min=48.dp).clickable(enabled=!busy,role=Role.Button){backupOptions=snapshot}
-                                        .semantics{contentDescription="Backup options: "+snapshot.file.name}.padding(vertical=5.dp)){
-                                        Text(snapshot.file.name,color=p.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                        Text("${DateFormat.getDateInstance().format(Date(snapshot.date))} • ${snapshot.file.length()/1024} KB • ${snapshot.count?.let{"$it contacts"} ?: "Unreadable backup"}",color=p.muted,fontSize=11.sp)
-                                    }
-                                    MgButton("Restore",p,!busy&&snapshot.count!=null,outlined=true){
-                                        fileBusy=true;scope.launch{
-                                            try{val incoming=withContext(Dispatchers.IO){snapshot.file.inputStream().use{LocalContactFiles.parse(it.boundedText())}};previewImport(incoming)}
-                                            catch(_:Exception){info="Backup is unreadable. Nothing was changed."}
-                                            finally{fileBusy=false}
+                                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=3.dp)){
+                                    val stacked=maxWidth<290.dp||LocalDensity.current.fontScale>1.2f
+                                    val filename:@Composable (Modifier)->Unit={modifier->
+                                        Row(modifier.heightIn(min=48.dp).clickable(enabled=!busy,role=Role.Button){backupOptions=snapshot}
+                                            .semantics{contentDescription="Backup options: "+snapshot.file.name},verticalAlignment=Alignment.CenterVertically){
+                                            Glyph("backup-history",p.ink,19);Spacer(Modifier.width(9.dp))
+                                            Column(Modifier.weight(1f).padding(vertical=5.dp)){
+                                                Text(snapshot.file.name,color=p.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold,maxLines=if(stacked)Int.MAX_VALUE else 1,overflow=if(stacked)TextOverflow.Clip else TextOverflow.Ellipsis)
+                                                Text("${DateFormat.getDateInstance().format(Date(snapshot.date))} • ${snapshot.file.length()/1024} KB • ${snapshot.count?.let{"$it contacts"} ?: "Unreadable backup"}",color=p.muted,fontSize=11.sp)
+                                            }
                                         }
+                                    }
+                                    val restoreAction:@Composable ()->Unit={
+                                        MgButton("Restore",p,!busy&&snapshot.count!=null,outlined=true){
+                                            fileBusy=true;scope.launch{
+                                                try{val incoming=withContext(Dispatchers.IO){snapshot.file.inputStream().use{LocalContactFiles.parse(it.boundedText())}};previewImport(incoming)}
+                                                catch(_:Exception){info="Backup is unreadable. Nothing was changed."}
+                                                finally{fileBusy=false}
+                                            }
+                                        }
+                                    }
+                                    if(stacked)Column(Modifier.fillMaxWidth()){
+                                        filename(Modifier.fillMaxWidth())
+                                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){restoreAction()}
+                                    }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                        filename(Modifier.weight(1f));restoreAction()
                                     }
                                 }
                             }
@@ -364,13 +401,20 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                 }
                 else->{
                     item{MgCard(p,if(contactsDarkTheme())p.card else Color(0xfffff9f1),modifier=Modifier.padding(bottom=10.dp)){
-                        Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
-                            Glyph("trash",p.muted,28);Spacer(Modifier.width(11.dp))
-                            Column(Modifier.weight(1f)){
-                                Text("Items expire after 30 days",fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
-                                Spacer(Modifier.height(5.dp));Text("Currently storing ${currentTrash.size} contacts deleted from your private Grapsee address book. Expired records are removed when the book is reopened or saved. Backups are separate.",fontSize=12.sp,color=p.muted)
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(14.dp)){
+                            val stacked=maxWidth<285.dp||LocalDensity.current.fontScale>1.2f
+                            val summary:@Composable (Modifier)->Unit={modifier->
+                                Row(modifier,verticalAlignment=Alignment.CenterVertically){
+                                    Glyph("trash",p.muted,28);Spacer(Modifier.width(11.dp))
+                                    Column(Modifier.weight(1f)){
+                                        Text("Items expire after 30 days",fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
+                                        Spacer(Modifier.height(5.dp));Text("Currently storing ${currentTrash.size} contacts deleted from your private Grapsee address book. Expired records are removed when the book is reopened or saved. Backups are separate.",fontSize=12.sp,color=p.muted)
+                                    }
+                                }
                             }
-                            TextButton(enabled=!busy&&actualIds.isNotEmpty(),onClick={restore(actualIds)}){Text("Restore All",color=p.cobalt,fontSize=12.sp)}
+                            val restoreAll:@Composable ()->Unit={TextButton(enabled=!busy&&actualIds.isNotEmpty(),onClick={restore(actualIds)}){Text("Restore All",color=if(actualIds.isEmpty())p.muted else p.cobalt,fontSize=12.sp)}}
+                            if(stacked)Column(Modifier.fillMaxWidth()){summary(Modifier.fillMaxWidth());Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){restoreAll()}}
+                            else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){summary(Modifier.weight(1f));restoreAll()}
                         }
                     }}
                     item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -383,27 +427,32 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                         val c=entry.contact
                         Column(Modifier.fillMaxWidth().contactCardSegment(p,i==0,i==currentTrash.lastIndex)){
                             if(i>0)MgDivider(p)
-                            Row(Modifier.fillMaxWidth().heightIn(min=62.dp).padding(end=4.dp),verticalAlignment=Alignment.CenterVertically){
-                                MgSelectionRing(c.id in chosen,!busy,p,"Select ${c.name}"){yes->review.selected=if(yes)review.selected+c.id else review.selected-c.id}
-                                HomeAvatar(Entry(c),p,36);Spacer(Modifier.width(9.dp))
-                                BoxWithConstraints(Modifier.weight(1f).padding(vertical=7.dp)){
-                                    val inline=maxWidth>=170.dp&&LocalDensity.current.fontScale<=1.2f
-                                    val badge:@Composable ()->Unit={
-                                        Text("${LocalManagement.daysLeft(entry)} days left",Modifier.clip(RoundedCornerShape(5.dp))
-                                            .background(if(contactsDarkTheme())p.header else Color(0xfff2efe8)).padding(horizontal=5.dp,vertical=3.dp),fontSize=10.sp,color=p.ink)
-                                    }
-                                    Column{
-                                        if(inline)Row(verticalAlignment=Alignment.CenterVertically){
-                                            Text(c.name,Modifier.weight(1f),fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
-                                            Spacer(Modifier.width(5.dp));badge()
-                                        }else{
-                                            Text(c.name,fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
+                            BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=62.dp).padding(end=4.dp),contentAlignment=Alignment.CenterStart){
+                                val stacked=maxWidth<305.dp||LocalDensity.current.fontScale>1.2f
+                                val details:@Composable (Modifier)->Unit={modifier->
+                                    Row(modifier,verticalAlignment=Alignment.CenterVertically){
+                                        MgSelectionRing(c.id in chosen,!busy,p,"Select ${c.name}"){yes->review.selected=if(yes)review.selected+c.id else review.selected-c.id}
+                                        HomeAvatar(Entry(c),p,36);Spacer(Modifier.width(9.dp))
+                                        BoxWithConstraints(Modifier.weight(1f).padding(vertical=7.dp)){
+                                            val inline=maxWidth>=170.dp&&LocalDensity.current.fontScale<=1.2f
+                                            val badge:@Composable ()->Unit={
+                                                Text("${LocalManagement.daysLeft(entry)} days left",Modifier.clip(RoundedCornerShape(5.dp))
+                                                    .background(if(contactsDarkTheme())p.header else Color(0xfff2efe8)).padding(horizontal=5.dp,vertical=3.dp),fontSize=10.sp,color=p.ink)
+                                            }
+                                            Column{
+                                                if(inline)Row(verticalAlignment=Alignment.CenterVertically){
+                                                    Text(c.name,Modifier.weight(1f),fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
+                                                    Spacer(Modifier.width(5.dp));badge()
+                                                }else Text(c.name,fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
+                                                Text("${c.phone.ifBlank{c.email}.ifBlank{"Contact"}} • Deleted ${((System.currentTimeMillis()-entry.deletedAt).coerceAtLeast(0)/LocalManagement.DAY)} days ago",fontSize=11.5.sp,color=p.muted)
+                                                if(!inline){Spacer(Modifier.height(3.dp));badge()}
+                                            }
                                         }
-                                        Text("${c.phone.ifBlank{c.email}.ifBlank{"Contact"}} • Deleted ${((System.currentTimeMillis()-entry.deletedAt).coerceAtLeast(0)/LocalManagement.DAY)} days ago",fontSize=11.5.sp,color=p.muted)
-                                        if(!inline){Spacer(Modifier.height(3.dp));badge()}
                                     }
                                 }
-                                IconTap("restore","Restore ${c.name}",p.muted,!busy){restore(setOf(c.id))}
+                                val restoreAction:@Composable ()->Unit={IconTap("restore","Restore ${c.name}",p.muted,!busy,glyphSize=20){restore(setOf(c.id))}}
+                                if(stacked)Column(Modifier.fillMaxWidth()){details(Modifier.fillMaxWidth());Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){restoreAction()}}
+                                else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){details(Modifier.weight(1f));restoreAction()}
                             }
                         }
                     }
@@ -415,7 +464,14 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                 }
             }
             item{Text("PRIVATE GRAPSEE ADDRESS BOOK",fontSize=10.sp,color=p.muted,modifier=Modifier.padding(vertical=4.dp))}
-            item{Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("duplicates" to "Duplicates","import" to "Backup","trash" to "Trash").forEach{(key,name)->TextButton(onClick={navigate(key)},enabled=!busy&&key!=page){Text(name,fontSize=12.sp)}}}}
+            item{BoxWithConstraints(Modifier.fillMaxWidth()){
+                val routes=listOf("duplicates" to "Duplicates","import" to "Backup","trash" to "Trash")
+                if(maxWidth<300.dp||LocalDensity.current.fontScale>1.2f)Column(Modifier.fillMaxWidth()){
+                    routes.forEach{(key,name)->TextButton(modifier=Modifier.fillMaxWidth(),onClick={navigate(key)},enabled=!busy&&key!=page){Text(name,fontSize=12.sp)}}
+                }else Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
+                    routes.forEach{(key,name)->TextButton(onClick={navigate(key)},enabled=!busy&&key!=page,modifier=Modifier.weight(1f)){Text(name,fontSize=12.sp)}}
+                }
+            }}
         }
     }
     backupOptions?.let{snapshot->TactileSheet("Backup options",p,{backupOptions=null}){
@@ -487,16 +543,20 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
     chevron:Boolean=true,trailing:(@Composable RowScope.()->Unit)?=null,action:()->Unit){
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button,onClick=action).padding(horizontal=14.dp,vertical=5.dp),contentAlignment=Alignment.CenterStart){
         val inline=maxWidth>=280.dp&&LocalDensity.current.fontScale<=1.2f
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Glyph(icon,p.ink,18);Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)){
-                Text(title,color=p.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
-                Text(subtitle,color=p.muted,fontSize=11.5.sp,lineHeight=15.sp)
-                if(!inline&&!end.isNullOrBlank())Text(end,color=p.muted,fontSize=11.sp)
+        val stacked=trailing!=null&&!inline
+        Column(Modifier.fillMaxWidth()){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Glyph(icon,p.ink,18);Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)){
+                    Text(title,color=p.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+                    Text(subtitle,color=p.muted,fontSize=11.5.sp,lineHeight=15.sp)
+                    if(!inline&&!end.isNullOrBlank())Text(end,color=p.muted,fontSize=11.sp)
+                }
+                if(inline&&end!=null){Spacer(Modifier.width(7.dp));Text(end,color=p.muted,fontSize=11.sp)}
+                if(!stacked&&trailing!=null){Spacer(Modifier.width(5.dp));trailing.invoke(this)}
+                if(chevron){Spacer(Modifier.width(5.dp));Glyph("chevron",p.muted,16)}
             }
-            if(inline&&end!=null){Spacer(Modifier.width(7.dp));Text(end,color=p.muted,fontSize=11.sp)}
-            if(trailing!=null){Spacer(Modifier.width(5.dp));trailing.invoke(this)}
-            if(chevron){Spacer(Modifier.width(5.dp));Glyph("chevron",p.muted,16)}
+            if(stacked&&trailing!=null)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically){trailing.invoke(this)}
         }
     }
 }
