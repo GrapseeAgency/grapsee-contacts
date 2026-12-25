@@ -17,6 +17,9 @@ struct Person: Identifiable, Codable, Hashable {
     c.phone = phone.cleaned
     c.email = email.cleaned
     c.note = note.cleaned
+    c.alternatePhones = alternatePhones?.map(\.cleaned).filter { !$0.isEmpty }
+    c.alternateEmails = alternateEmails?.map(\.cleaned).filter { !$0.isEmpty }
+    c.labels = labels?.map(\.cleaned).filter { !$0.isEmpty }
     return c
   }
   var valid: Bool {
@@ -26,6 +29,8 @@ struct Person: Identifiable, Codable, Hashable {
       && (alternateEmails ?? []).count <= 50 && (alternateEmails ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 254 }
       && (labels ?? []).count <= 100 && (labels ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 80 }
   }
+  var callableNumbers: [String] { numbers.filter { Person(phone: $0).dialDigits != nil } }
+  var usableEmails: [String] { addresses.filter { Person(email: $0).mailAddress != nil } }
   var dialDigits: String? {
     let text = phone.cleaned
     guard text.range(of: #"^\+?[0-9 ()-]+$"#, options: .regularExpression) != nil else {
@@ -86,8 +91,14 @@ enum Directory {
     let digits = phoneDigits(query)
     return digits.count >= 3 ? digits : nil
   }
+  static func matches(_ fields: [String], phoneNumbers: [String] = [], query: String) -> Bool {
+    let q = query.cleaned.folded
+    if q.isEmpty || fields.contains(where: { $0.folded.contains(q) }) { return true }
+    guard let digits = phoneQueryDigits(q) else { return false }
+    return phoneNumbers.contains { phoneDigits($0).contains(digits) }
+  }
   static func listCaption(_ person: Person) -> String {
-    [person.organization, person.email, person.phone].first { !$0.isEmpty } ?? "Contact"
+    [person.organization, person.addresses.first ?? "", person.numbers.first ?? ""].first { !$0.isEmpty } ?? "Contact"
   }
   private struct ListIdentity: Hashable {
     let name: String
@@ -123,13 +134,8 @@ enum Directory {
     return (7...15).contains(digits.count) ? String(digits.suffix(4)) : nil
   }
   static func visible(_ all: [Person], _ query: String, _ stars: Bool = false) -> [Person] {
-    let q = query.cleaned.folded
-    let digits = phoneQueryDigits(q)
-    return all.filter { c in
-      (!stars || c.favorite)
-        && (q.isEmpty
-          || ([c.name, c.organization, c.note] + c.addresses + c.numbers + (c.labels ?? [])).contains { $0.folded.contains(q) }
-          || (digits.map { needle in c.numbers.contains { phoneDigits($0).contains(needle) } } ?? false))
+    all.filter { c in
+      (!stars || c.favorite) && matches([c.name, c.organization] + c.addresses + c.numbers + (c.labels ?? []), phoneNumbers: c.numbers, query: query)
     }
     .sorted { a, b in
       a.name.folded == b.name.folded
@@ -145,6 +151,7 @@ enum Directory {
 struct DeletedPerson: Codable, Identifiable, Hashable {
   let person: Person
   let deletedAt: Date
+  var mergedInto: UUID? = nil
   var id: UUID { person.id }
   var daysLeft: Int { max(0, Int(ceil((deletedAt.addingTimeInterval(30 * 86400).timeIntervalSinceNow) / 86400))) }
 }
@@ -166,8 +173,8 @@ enum LocalMaintenance {
     // An identical name can belong to different people. Demand a contact detail
     // present in every record before exposing a merge action.
     func identity(_ row: Person) -> Set<String> {
-      Set(row.numbers.filter { Person(phone: $0).dialDigits != nil }.map { "phone:" + $0 }
-        + row.addresses.filter { Person(email: $0).mailAddress != nil }.map { "email:" + $0 })
+      Set(row.numbers.compactMap { Person(phone: $0).dialDigits }.map { "phone:" + $0 }
+        + row.addresses.compactMap { Person(email: $0).mailAddress }.map { "email:" + $0 })
     }
     let common = rows.dropFirst().reduce(identity(winner)) { $0.intersection(identity($1)) }
     guard !common.isEmpty else { return nil }
@@ -194,24 +201,38 @@ struct BookFile {
     var backups: [LocalBackup]?
     var labels: [String]?
   }
+  static let maxBytes = 64 * 1024 * 1024
+  static func validate(_ doc: Document) -> Bool {
+    let trash = doc.trash ?? [], backups = doc.backups ?? [], labels = doc.labels ?? []
+    func records(_ rows: [Person]) -> Bool {
+      Set(rows.map(\.id)).count == rows.count && rows.allSatisfy(\.valid)
+    }
+    return doc.version == 1 && records(doc.contacts) && records(trash.map(\.person))
+      && Set(doc.contacts.map(\.id)).isDisjoint(with: trash.map(\.id))
+      && backups.count <= 12 && Set(backups.map(\.id)).count == backups.count
+      && backups.allSatisfy { records($0.contacts) }
+      && Set(labels).count == labels.count && labels.allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 80 }
+  }
   func read() throws -> [Person] { try readDocument().contacts }
   func readDocument() throws -> Document {
     let bytes: Data
-    do { bytes = try Data(contentsOf: url) } catch let e as CocoaError
-      where e.code == .fileReadNoSuchFile
-    { return Document(version: 1, contacts: []) }
+    do {
+      let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+      guard size <= Self.maxBytes else { throw BookError.unreadable }
+      bytes = try Data(contentsOf: url)
+    } catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile {
+      return Document(version: 1, contacts: [])
+    }
+    guard bytes.count <= Self.maxBytes else { throw BookError.unreadable }
     let doc = try JSONDecoder().decode(Document.self, from: bytes)
-    guard doc.version == 1, Set(doc.contacts.map(\.id)).count == doc.contacts.count,
-      doc.contacts.allSatisfy(\.valid),
-      (doc.trash ?? []).allSatisfy({ $0.person.valid }),
-      Set((doc.trash ?? []).map(\.id)).count == (doc.trash ?? []).count,
-      Set(doc.contacts.map(\.id)).isDisjoint(with: (doc.trash ?? []).map(\.id)),
-      (doc.backups ?? []).allSatisfy({ $0.contacts.allSatisfy(\.valid) })
-    else { throw BookError.unreadable }
+    guard Self.validate(doc) else { throw BookError.unreadable }
     return doc
   }
   func write(_ all: [Person]) throws { try writeDocument(Document(version: 1, contacts: all)) }
   func writeDocument(_ document: Document) throws {
+    guard Self.validate(document) else { throw BookError.invalid }
+    let bytes = try JSONEncoder().encode(document)
+    guard bytes.count <= Self.maxBytes else { throw BookError.invalid }
     let dir = url.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     #if os(iOS)
@@ -220,11 +241,32 @@ struct BookFile {
       policy.isExcludedFromBackup = true
       try protectedDirectory.setResourceValues(policy)
     #endif
-    let bytes = try JSONEncoder().encode(document)
     #if os(iOS)
       try bytes.write(to: url, options: [.atomic, .completeFileProtection])
     #else
       try bytes.write(to: url, options: .atomic)
     #endif
+  }
+}
+
+enum PortableContacts {
+  static let maxBytes = 5_000_000
+  static let maxRows = 5_000
+  static func decodeJSON(_ data: Data) throws -> [Person] {
+    guard data.count <= maxBytes,
+          let raw = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+          !raw.isEmpty, raw.count <= maxRows else { throw BookError.invalid }
+    let keys: Set<String> = ["id", "name", "organization", "phone", "email", "note", "favorite", "alternatePhones", "alternateEmails", "labels"]
+    guard raw.allSatisfy({ Set($0.keys).isSubset(of: keys) }) else { throw BookError.invalid }
+    let rows = try JSONDecoder().decode([Person].self, from: data)
+    guard rows.allSatisfy(\.valid), Set(rows.map(\.id)).count == rows.count else { throw BookError.invalid }
+    return rows
+  }
+  static func encodeJSON(_ rows: [Person]) throws -> Data {
+    guard !rows.isEmpty, rows.count <= maxRows, rows.allSatisfy(\.valid),
+          Set(rows.map(\.id)).count == rows.count else { throw BookError.invalid }
+    let data = try JSONEncoder().encode(rows)
+    guard data.count <= maxBytes else { throw BookError.invalid }
+    return data
   }
 }

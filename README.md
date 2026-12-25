@@ -8,7 +8,7 @@ A native, local address book for the people you choose to keep close. Add a name
 
 Open **Contacts** and tap the plus button (**Add person**). A name is all you need. Organization, phone, email and a private note are optional. Save, mark the person as a favorite and return to **Contacts → Favorites**. To remove a record, open the person, choose **Delete contact**, then confirm. Private deleted contacts go to Recently Deleted for 30 days, with explicit restore and permanent deletion controls.
 
-Search, favorite filters, pinned speed dial and local labels use real records. My Card shares only selected contact fields. Private import/export, local contact-field backup and duplicate review require explicit user actions. Cloud sync, SIM migration, call records and direct system contact writes are not implemented. Search matches names, organizations, emails and phone numbers, including common phone-number formatting. Notes stay out of search. People with the same name remain separate records.
+Search, favorite filters, pinned speed dial and local labels use real records. My Card shares only selected contact fields. Private import/export, local contact-field backup and duplicate review require explicit user actions. Local snapshots exclude separate app metadata and do not survive uninstall; export a contact JSON file for external recovery. Restoring a removed merge donor does not undo the survivor’s merged fields. Cloud sync, SIM migration, call records and direct system contact writes are not implemented. Search matches names, organizations, emails and phone numbers, including common phone-number formatting. Notes stay out of search. People with the same name remain separate records.
 
 - **Android:** [build and run the Compose app](docs/build.md#android).
 - **iOS:** [build and run the SwiftUI app](docs/build.md#ios).
@@ -17,7 +17,7 @@ Search, favorite filters, pinned speed dial and local labels use real records. M
 
 ## Where it fits
 
-Grapsee is a technology company. Contacts is its standalone local address book project. A phone or email button hands the selected address to the operating system only when you tap it. The OS chooses the eligible app and its confirmation flow. Contacts does not assume Grapsee Phone or GrapMail is installed, does not exchange records with Calendar, and never imports system contacts automatically. You can explicitly connect device contacts: Android shows the device directory and opens the device editor for user-controlled changes; iOS shows authorized or shared contacts read-only alongside the independent private book. Device contacts are not copied into the Grapsee book.
+Grapsee is a technology company. Contacts is its standalone local address book project. A phone or email button hands the selected address to the operating system only when you tap it. The OS chooses the eligible app and its confirmation flow. Contacts does not assume Grapsee Phone or GrapMail is installed, does not exchange records with Calendar, and never imports system contacts automatically. You can explicitly connect device contacts: Android shows the device directory and opens the device editor for user-controlled changes; iOS offers an explicit source selector and provenance for authorized or shared read-only contacts alongside the independent private book. Device contacts are not copied into the Grapsee book.
 
 ## Source
 

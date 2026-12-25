@@ -99,12 +99,12 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
     val ctx = LocalContext.current
     val p = homeColors()
     val device = vm.device
-    var label by rememberSaveable { mutableStateOf<String?>(null) }
-    var sheet by remember { mutableStateOf<String?>(null) }
+    var label by remember(device.enabled,device.sessionGeneration) { mutableStateOf<String?>(null) }
+    var sheet by remember(device.enabled,device.sessionGeneration) { mutableStateOf<String?>(null) }
     LaunchedEffect(requestedMenu){if(requestedMenu!=null){sheet=requestedMenu;menuConsumed()}}
-    var numberAction by remember { mutableStateOf<Pair<Entry, Boolean>?>(null) }
+    var numberAction by remember(device.enabled,device.sessionGeneration) { mutableStateOf<Pair<String, Boolean>?>(null) }
     var nameSort by rememberSaveable { mutableStateOf(false) }
-    var cardQuery by remember { mutableStateOf("") }
+    var cardQuery by remember(device.enabled,device.sessionGeneration) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val lazyState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -119,32 +119,35 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         all.sortedBy { rank[it.person.id] ?: Int.MAX_VALUE }
     }
     val favorites = ordered.filter { it.person.favorite }
-    val allGroups = (listOf("Family", "Work", "Friends") + all.flatMap { it.groups }.sorted()).distinct()
-        .filterNot { it == "All" || it == "Favorites" || it == "Unlabeled" }
+    val actualGroups=if(device.enabled)all.filter{it.system?.groupsKnown!=false}.flatMap{it.groups}.distinct().sorted()else metadata.labels.keys.sorted()
+    val allGroups=featuredLabels(actualGroups,listOf("Family","Work","Friends"))
+    fun groupName(key:String)=groupTitle(key).let{if(key.startsWith("label:")&&it in setOf("All","Favorites","Unlabeled","Unlabeled Contacts"))"$it (label)"else if(key==GROUP_UNLABELED)"Unlabeled"else it}
+    val groupKeys=allGroups.map(::groupLabelKey)
+    val cues=peopleCues(all)
     val card = ordered.find { it.person.id == (if (device.enabled) device.deviceCard else device.localCard) }
-    val matchesIds = remember(all, query, stars) {
-        Directory.visible(all.map { it.person }, query, stars).mapTo(mutableSetOf()) { it.id }
-    }
-    val visible = ordered.filter {
-        val match = it.person.id in matchesIds || (!stars || it.person.favorite) &&
-            query.isNotBlank() && (it.phones.any { phone -> Directory.visible(listOf(it.person.copy(phone = phone)), query).isNotEmpty() }
-                || it.groups.any { g -> g.contains(query.trim(), ignoreCase = true) })
-        match && when (label) { null -> true; "Unlabeled" -> it.groups.isEmpty(); else -> label?.let { group -> group in it.groups } == true }
-    }.let { if (nameSort) it.reversed() else it }
+    val matches=filterPeople(ordered,query,if(stars)"Favorites"else"All",metadata::groups)
+    val visible=groupMembers(matches,label?:GROUP_ALL,metadata::groups).let { if(nameSort)it.reversed()else it }
+    LaunchedEffect(groupKeys,label){if(label?.let{it!=GROUP_UNLABELED&&it !in groupKeys}==true)label=null}
+    LaunchedEffect(device.enabled,device.sessionGeneration){if(device.enabled){updateStars(false);updateQuery("")}}
     val sections = visible.groupBy { contactSection(it.person.name) }.entries
         .sortedWith(compareBy<Map.Entry<String,List<Entry>>> { if (it.key == "#") 1 else 0 }.thenBy { if (nameSort) -it.key[0].code else it.key[0].code })
-    val suffixes = Directory.listPhoneSuffixes(visible.map { it.person })
     fun openIntent(intent: Intent) {
         try { ctx.startActivity(intent) }
         catch (_: ActivityNotFoundException) { vm.notice = "No app is available for this action." }
         catch (_: SecurityException) { vm.notice = "Your device blocked this action." }
     }
-    fun open(entry: Entry) { openEntry(entry) }
+    fun liveEntry(id:String,system:Boolean):Entry? =
+        if(system)device.directory.people.find{it.contact.id==id}?.let{Entry(it.contact,it)}
+        else vm.rows.find{it.id==id}?.let{Entry(it,localGroups=metadata.localGroups(id))}
+    fun open(entry: Entry) {
+        if(entry.system!=null&&!device.canUseDevice()){vm.notice="Device contacts are no longer available.";return}
+        liveEntry(entry.person.id,entry.system!=null)?.let(openEntry)?:run{vm.notice="This contact is no longer available."}
+    }
     fun add() {
-        if (device.enabled) sheet = "add" else addLocal()
+        if (device.enabled) {if(device.canUseDevice())sheet="add"else vm.notice="Device contacts are no longer available."} else addLocal()
     }
     fun chooseSource() {
-        if (device.enabled) { device.disconnect(); label = null; updateStars(false); sheet = null }
+        if (device.enabled) { metadata.clearDeviceSession(); device.disconnect(); label = null; updateStars(false); updateQuery(""); sheet = null }
         else sheet = "connect"
     }
     fun callOrMessage(number: String, message: Boolean) {
@@ -153,9 +156,12 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
             Uri.fromParts(if (message) "smsto" else "tel", normalized, null)))
     }
     fun startCommunication(entry: Entry, message: Boolean) {
-        val numbers = entry.phones.filter { Contact(phone = it).dialDigits() != null }
-        if (numbers.size == 1) callOrMessage(numbers[0],message)
-        else if (numbers.size > 1) numberAction = entry to message
+        if(entry.system!=null&&!device.canUseDevice()){vm.notice="Device contacts are no longer available.";return}
+        val live=liveEntry(entry.person.id,entry.system!=null)?:run{vm.notice="This contact is no longer available.";return}
+        val numbers=live.phones.filter{Contact(phone=it).dialDigits()!=null}.distinctBy{Contact(phone=it).dialDigits()}
+        if(numbers.size==1)callOrMessage(numbers[0],message)
+        else if(numbers.size>1)numberAction=live.person.id to message
+        else vm.notice="No valid phone number is saved."
     }
     val mainItemIndices = linkedMapOf<String,Int>()
     var nextIndex = 1 // The header block is one lazy item.
@@ -175,7 +181,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text("Contacts",fontSize = 20.sp,fontWeight = FontWeight.SemiBold,color = p.ink)
-                                Text("${all.size} ${if (all.size == 1) "contact" else "contacts"}",fontSize = 12.sp,color = p.muted)
+                                Text("${all.size} ${if (all.size == 1) "contact" else "contacts"} • ${if(device.enabled)"Device"else"Private"}",fontSize = 12.sp,color = p.muted)
                             }
                             IconTap("plus","Add person",p.ink,action=::add)
                             IconTap("menu","Menu",p.ink) { sheet = "menu" }
@@ -205,15 +211,16 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                         }
                         Spacer(Modifier.height(14.dp))
                         LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            val chips = listOf("All" to all.size, "Favorites" to favorites.size) +
-                                allGroups.map { g -> g to all.count { g in it.groups } } +
-                                ("Unlabeled" to all.count { it.groups.isEmpty() })
-                            items(chips,key = { it.first }) { (title,count) ->
-                                val active = when (title) { "All" -> !stars && label == null; "Favorites" -> stars; else -> !stars && label == title }
+                            val chips = listOf(GROUP_ALL to all.size, GROUP_FAVORITES to favorites.size) +
+                                groupKeys.map { key -> key to groupMembers(all,key,metadata::groups).size } +
+                                (GROUP_UNLABELED to groupMembers(all,GROUP_UNLABELED,metadata::groups).size)
+                            items(chips,key = { it.first }) { (key,count) ->
+                                val title=groupName(key)
+                                val active = when (key) { GROUP_ALL -> !stars && label == null; GROUP_FAVORITES -> stars; else -> !stars && label == key }
                                 Column(Modifier.testTag("filter-" + title).heightIn(min = 39.dp).clip(RoundedCornerShape(18.dp))
                                     .background(if (active) p.pill else p.canvas)
                                     .then(if (active) Modifier else Modifier.border(1.dp,p.rule,RoundedCornerShape(18.dp)))
-                                    .clickable { updateStars(title == "Favorites"); label = title.takeUnless { it == "All" || it == "Favorites" } }
+                                    .clickable { updateStars(key == GROUP_FAVORITES); label = key.takeUnless { it == GROUP_ALL || it == GROUP_FAVORITES };scope.launch{lazyState.scrollToItem(0)} }
                                     .padding(horizontal = 12.dp,vertical = 5.dp),horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(title,color = if (active) p.cobalt else p.ink,fontSize = 12.sp,fontWeight = FontWeight.Medium)
                                     Text("($count)",fontSize = 11.sp,color = if (active) p.cobalt else p.muted)
@@ -254,7 +261,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                         if (favorites.isEmpty()) Text("Star a contact to keep them close.",fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp,vertical = 12.dp))
                         else if (query.isBlank() && !stars && label == null) LazyRow(contentPadding = PaddingValues(horizontal = 15.dp),horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                             items(favorites.take(6),key = { "fav:" + it.person.id }) { entry ->
-                                Column(Modifier.width(53.dp).clickable { open(entry) },horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(Modifier.width(53.dp).semantics{contentDescription=personActionName(entry,cues[entry.person.id])}.clickable { open(entry) },horizontalAlignment = Alignment.CenterHorizontally) {
                                     HomeAvatar(entry,p,49)
                                     Spacer(Modifier.height(3.dp))
                                     Text(entry.person.name,fontSize = 12.sp,lineHeight = 14.sp,color = p.ink,maxLines = 2,
@@ -276,15 +283,16 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                             Spacer(Modifier.height(10.dp))
                         }
                         }
-                        Text(if (stars) "FAVORITES" else label?.uppercase() ?: "ALL CONTACTS",
+                        Text(if (stars) "FAVORITES" else label?.let(::groupName)?.uppercase(Locale.ROOT) ?: "ALL CONTACTS",
                             fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp))
                         Spacer(Modifier.height(5.dp))
                         HorizontalDivider(color=p.rule)
                         if (device.enabled && device.busy) LinearProgressIndicator(Modifier.fillMaxWidth(),color=p.cobalt)
+                        if(device.enabled&&all.any{it.system?.groupsKnown==false})Text("Some device label memberships could not be read.",Modifier.padding(horizontal=15.dp,vertical=4.dp),color=p.muted,fontSize=12.sp)
                         device.error?.let { if (device.enabled) Text(it,Modifier.padding(15.dp),color=p.muted,fontSize=12.sp) }
                         if (visible.isEmpty() && !device.busy) Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                             Text(if (query.isNotBlank()) "No matches" else if (stars) "No favorites yet" else "No contacts here",fontWeight=FontWeight.SemiBold,color=p.ink)
-                            Text(if (query.isNotBlank()) "Try another name, phone, email or organization." else if (device.enabled) "Add a contact to your device, or use your private address book." else "Add a person to start your private address book.",fontSize=13.sp,color=p.muted)
+                            Text(if (query.isNotBlank()) "Try another name, phone, email or organization." else if(label!=null) "No contacts match this label." else if(stars) "Star a contact from its details." else if (device.enabled) "Add a contact to your device, or use your private address book." else "Add a person to start your private address book.",fontSize=13.sp,color=p.muted)
                         }
                     }
                 }
@@ -297,9 +305,9 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                     }
                     items(entries,key = { "row:" + it.person.id }) { entry ->
                         val c = entry.person
-                        val suffix = suffixes[c.id]
-                        val caption = contactCaption(c,entry.groups,suffix != null)
-                        val description = if (suffix == null) null else "${c.name}, ${Directory.listCaption(c)}, Phone ends in ${suffix.toList().joinToString(" ")}${if(c.favorite) ", Favorite" else ""}"
+                        val cue = cues[c.id]
+                        val caption = contactCaption(c,entry.groups,cue?.suffix!=null)
+                        val description = cue?.let{listOfNotNull(c.name,Directory.listCaption(c),it.spokenHint(),if(c.favorite)"Favorite"else null).joinToString(", ")}
                         Row(Modifier.fillMaxWidth().background(p.row).padding(start=15.dp,end=21.dp),verticalAlignment=Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).heightIn(min=47.dp).then(if(description == null) Modifier else Modifier.semantics { contentDescription=description })
                                 .clickable { open(entry) }.padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -311,12 +319,12 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                                 Column(Modifier.weight(1f)) {
                                     Text(c.name,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                                     Text(caption,color=p.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                    if(suffix != null) Text("Phone ends in $suffix",color=p.muted,fontSize=11.sp)
+                                    cue?.hint()?.let{Text(it,color=p.muted,fontSize=11.sp)}
                                 }
                             }
                             val hasPhone = entry.phones.any { Contact(phone=it).dialDigits()!=null }
-                            IconTap("phone","Open dialer for ${c.name}",p.ink,enabled=hasPhone) { startCommunication(entry,false) }
-                            IconTap("message","Draft message for ${c.name}",p.ink,enabled=hasPhone) { startCommunication(entry,true) }
+                            IconTap("phone","Open dialer for "+personActionName(entry,cue),p.ink,enabled=hasPhone) { startCommunication(entry,false) }
+                            IconTap("message","Draft message for "+personActionName(entry,cue),p.ink,enabled=hasPhone) { startCommunication(entry,true) }
                         }
                         HorizontalDivider(Modifier.padding(start=59.dp,end=18.dp),color=p.rule)
                     }
@@ -353,7 +361,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                     Column(Modifier.weight(1f).testTag("nav-" + title).heightIn(min=48.dp).clickable {
                         when(title) {
                             "Favorites" -> { navigate("favorites") }
-                            "Contacts" -> { updateStars(false);label=null;scope.launch { lazyState.scrollToItem(0) } }
+                            "Contacts" -> { updateStars(false);updateQuery("");label=null;scope.launch { lazyState.scrollToItem(0) } }
                             "Groups" -> navigate("groups")
                             "Fix & Manage" -> navigate("duplicates")
                             else -> sheet="settings"
@@ -383,20 +391,22 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
             }
             "card" -> {
                 Text("Choose your own contact. No phone number or profile is guessed.",fontSize=13.sp,color=p.muted)
-                if(card != null) SheetRow("person",card.person.name,"Open My Card",p) { sheet=null;open(card) }
+                if(card != null) SheetRow("person",card.person.name,"Open My Card",p) { sheet=null;navigate("card") }
                 if(card != null) SheetRow("close","Clear My Card","Does not delete any contact.",p) { device.setCard(null);sheet=null }
                 if(ordered.isEmpty()) SheetRow("plus","Add person","Create your contact first.",p) { sheet=null;add() }
                 if (ordered.isNotEmpty()) OutlinedTextField(cardQuery,{ cardQuery=it },label={ Text("Find your contact") },singleLine=true,modifier=Modifier.fillMaxWidth())
-                val candidates = ordered.filter { it.person.name.contains(cardQuery.trim(),ignoreCase=true) }
-                candidates.take(40).forEach { entry -> SheetRow("person",entry.person.name,"Use as My Card",p) { device.setCard(entry.person.id);cardQuery="";sheet=null;navigate("card") } }
+                val candidates=filterPeople(ordered,cardQuery,"All",metadata::groups)
+                candidates.take(40).forEach { entry -> SheetRow("person",entry.person.name,"Use as My Card • "+chooserCaption(entry,cues[entry.person.id],entry.groups),p) {
+                    if((entry.system==null||device.canUseDevice())&&liveEntry(entry.person.id,entry.system!=null)!=null){device.setCard(entry.person.id);cardQuery="";sheet=null;navigate("card")}else vm.notice="Device contacts are no longer available."
+                } }
                 if(candidates.size>40) Text("Type a name to narrow the list.",fontSize=12.sp,color=p.muted)
             }
             "add" -> {
                 SheetRow("contacts","Add to device contacts","Opens your device’s contact editor. You choose where to save.",p) {
-                    sheet=null;openIntent(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE))
+                    sheet=null;if(device.canUseDevice())openIntent(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE))else vm.notice="Device contacts are no longer available."
                 }
                 SheetRow("plus","Add to private Grapsee address book","Stays in Grapsee Contacts.",p) {
-                    sheet=null;device.disconnect();label=null;updateStars(false);addLocal()
+                    sheet=null;metadata.clearDeviceSession();device.disconnect();label=null;updateStars(false);updateQuery("");addLocal()
                 }
             }
             "filter" -> {
@@ -405,32 +415,39 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 SheetRow("contacts","All contacts","Clear filters.",p) { label=null;updateStars(false);updateQuery("");sheet=null }
             }
             "groups" -> {
-                Text(if(device.enabled) "Labels on your device" else "Private contacts are unlabeled in this version.",fontSize=13.sp,color=p.muted)
-                (allGroups + "Unlabeled").forEach { g -> SheetRow("groups",g,"${all.count { if(g=="Unlabeled") it.groups.isEmpty() else g in it.groups }} contacts",p) { label=g;updateStars(false);sheet=null } }
+                Text(if(device.enabled) "Labels on your device · read only" else "Labels in your private Grapsee address book.",fontSize=13.sp,color=p.muted)
+                (groupKeys + GROUP_UNLABELED).forEach { key -> SheetRow("groups",groupName(key),"${groupMembers(all,key,metadata::groups).size} contacts",p) { label=key;updateStars(false);sheet=null } }
                 SheetRow("contacts","All contacts","Remove group filter.",p) { label=null;updateStars(false);sheet=null }
             }
             else -> {
                 Text(if(device.enabled) "Showing contacts from your device." else "Showing your private Grapsee address book.",color=p.muted,fontSize=13.sp)
                 SheetRow("contacts",if(device.enabled) "Use private address book" else "Connect device contacts",
                     if(device.enabled) "Disconnect device access in Grapsee." else "Optional, read-only access.",p,::chooseSource)
-                if(device.enabled) SheetRow("settings","Refresh device contacts","Reload the current device directory.",p) { device.reload();sheet=null }
+                if(device.enabled) SheetRow("settings","Refresh device contacts","Reload the current device directory.",p) { if(device.canUseDevice())device.reload();sheet=null }
                 SheetRow("person","My Card","Choose your own contact.",p) { sheet="card" }
                 SheetRow("plus","Add person","Create a contact.",p) { sheet=null;add() }
-                if(currentSheet=="menu") SheetRow("groups","Groups","Browse contact labels.",p) { sheet=null;navigate("groups") }
+                SheetRow("groups","Groups & Labels","Browse or manage contact labels.",p) { sheet=null;navigate("groups") }
                 SheetRow("merge","Merge & Fix Duplicates","Review private duplicates.",p) { sheet=null;navigate("duplicates") }
                 SheetRow("export","Import, Export & Backup","Manage selected local files.",p) { sheet=null;navigate("import") }
                 SheetRow("trash","Recently Deleted","Review private deleted contacts.",p) { sheet=null;navigate("trash") }
-                if(currentSheet=="manage" && device.enabled) SheetRow("contacts","Open device contacts","Edit or manage contacts in the system app with your confirmation.",p) {
-                    sheet=null;openIntent(Intent(Intent.ACTION_VIEW,ContactsContract.Contacts.CONTENT_URI))
+                if(device.enabled) SheetRow("contacts","Open device contacts","Edit or manage contacts in the system app with your confirmation.",p) {
+                    sheet=null;if(device.canUseDevice())openIntent(Intent(Intent.ACTION_VIEW,ContactsContract.Contacts.CONTENT_URI))else vm.notice="Device contacts are no longer available."
                 }
                 SheetRow("settings","App permission settings","Manage system access.",p) { openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",ctx.packageName,null))) }
             }
         }
     }
-    numberAction?.let { (entry,message) ->
-        TactileSheet(if(message) "Choose a number to message" else "Choose a number to dial",p,{numberAction=null}) {
-            entry.phones.filter { Contact(phone=it).dialDigits()!=null }.forEach { phone ->
-                SheetRow(if(message) "message" else "phone",phone,"Open the system app",p) { numberAction=null;callOrMessage(phone,message) }
+    numberAction?.let { (id,message) ->
+        val entry=all.firstOrNull{it.person.id==id}
+        if(entry==null){LaunchedEffect(id){numberAction=null}}
+        else TactileSheet(if(message) "Choose a number to message" else "Choose a number to dial",p,{numberAction=null}) {
+            entry.phones.filter { Contact(phone=it).dialDigits()!=null }.distinctBy{Contact(phone=it).dialDigits()}.forEach { phone ->
+                SheetRow(if(message) "message" else "phone",phone,"Open the system app",p) {
+                    numberAction=null
+                    val live=liveEntry(id,device.enabled)
+                    if(live!=null&&(live.system==null||device.canUseDevice())&&phone in live.phones)callOrMessage(phone,message)
+                    else vm.notice="That contact number is no longer available."
+                }
             }
         }
     }

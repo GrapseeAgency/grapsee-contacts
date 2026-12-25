@@ -20,16 +20,9 @@ data class Contact(
     val secondaryPhone: String = "",
     val secondaryEmail: String = "",
 ) {
-    fun clean() =
-        copy(
-            name = name.trim(),
-            organization = organization.trim(),
-            phone = phone.trim(),
-            email = email.trim(),
-            note = note.trim(),
-            title = title.trim(), department = department.trim(), birthday = birthday.trim(),
-            website = website.trim(), address = address.trim(), secondaryPhone = secondaryPhone.trim(), secondaryEmail = secondaryEmail.trim(),
-        )
+    // The display name is trimmed for the existing editor convention. Keep
+    // authored fields, including alternate numbers, notes and spacing, intact.
+    fun clean() = copy(name = name.trim())
 
     fun problem(): String? =
         when {
@@ -45,15 +38,34 @@ data class Contact(
 
     fun dialDigits(): String? {
         val raw = phone.trim()
-        if (!Regex("[+]?[0-9 ()-]+").matches(raw)) return null
-        val digits = raw.filter { it in '0'..'9' }
-        return if (digits.length in 3..15) (if (raw.startsWith("+")) "+" else "") + digits else null
+        // One optional balanced prefix group; no extensions, service codes,
+        // embedded plus, trailing parentheses, controls or non-decimal numerals.
+        val syntax = Regex("""\+?(?:(?:\p{Nd}{1,3}[\p{Zs}-]*)?\(\p{Nd}{1,5}\)[\p{Zs}-]*)?\p{Nd}+(?:[\p{Zs}-]+\p{Nd}+)*""")
+        if (!syntax.matches(raw)) return null
+        val digits = buildString {
+            raw.codePoints().forEach { cp ->
+                if (Character.getType(cp)==Character.DECIMAL_DIGIT_NUMBER.toInt()) {
+                    val digit=Character.digit(cp,10)
+                    if(digit in 0..9) append('0'+digit)
+                }
+            }
+        }
+        return if (digits.length in 3..15 && (!raw.startsWith("+") || digits.first()!='0'))
+            (if(raw.startsWith("+"))"+" else "")+digits else null
     }
 
-    fun mailAddress(): String? =
-        email.trim().takeIf {
-            Regex("[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,63}").matches(it)
-        }
+    fun mailAddress(): String? {
+        val raw=email.trim()
+        if(raw.length>254||raw.count{it=='@'}!=1)return null
+        val local=raw.substringBefore('@');val domain=raw.substringAfter('@')
+        if(local.length !in 1..64||!Regex("[A-Za-z0-9._+%-]+").matches(local)||
+            local.startsWith(".")||local.endsWith(".")||".." in local)return null
+        val parts=domain.split('.')
+        if(parts.size<2||!Regex("[A-Za-z]{2,63}").matches(parts.last())||
+            parts.any{!Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?").matches(it)})return null
+        return raw
+    }
+
 }
 
 object Directory {
@@ -97,7 +109,7 @@ object Directory {
 
     fun listCaption(contact: Contact): String =
         contact.organization.ifBlank {
-            contact.email.ifBlank { contact.phone.ifBlank { "Contact" } }
+            contact.email.ifBlank { contact.phone.ifBlank { contact.secondaryEmail.ifBlank { contact.secondaryPhone.ifBlank { "Contact" } } } }
         }
 
     // Compare the labels that are present in the list, not every field in the address book.
@@ -142,10 +154,10 @@ object Directory {
         return all.filter { c ->
                 (!stars || c.favorite) &&
                     (q.isEmpty() ||
-                        listOf(c.name, c.organization, c.email, c.phone).any {
+                        listOf(c.name, c.organization, c.email, c.phone, c.secondaryEmail, c.secondaryPhone, c.title, c.department, c.birthday, c.website, c.address).any {
                             folded(it).contains(q)
                         } ||
-                        (digits != null && phoneDigits(c.phone).contains(digits)))
+                        (digits != null && listOf(c.phone,c.secondaryPhone).any { phoneDigits(it).contains(digits) }))
             }
             .sortedWith(compareBy<Contact> { folded(it.name) }.thenBy { it.id })
     }

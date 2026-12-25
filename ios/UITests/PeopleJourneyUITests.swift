@@ -43,6 +43,47 @@ final class PeopleJourneyUITests: XCTestCase {
     }
   }
 
+
+  func testLocalSecondaryEditorAndTrashEntryPoint() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    let name = "LogicFixture " + String(UUID().uuidString.prefix(6))
+    app.launch()
+    app.buttons["add-person"].tap()
+    let field = app.textFields["contact-name"]
+    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    field.tap()
+    field.typeText(name)
+    let add = app.buttons["Add phone number"]
+    for _ in 0..<4 where !add.isHittable { app.swipeUp() }
+    XCTAssertTrue(add.isHittable)
+    add.tap()
+    let secondary = app.textFields["Additional phone"]
+    XCTAssertTrue(secondary.waitForExistence(timeout: 5))
+    if !secondary.isHittable { app.swipeUp() }
+    secondary.tap()
+    secondary.typeText("12025550143")
+    app.buttons["save-person"].tap()
+    XCTAssertTrue(app.staticTexts["12025550143"].waitForExistence(timeout: 5))
+    let delete = app.buttons["delete-person"]
+    for _ in 0..<4 where !delete.isHittable { app.swipeUp() }
+    XCTAssertTrue(delete.isHittable)
+    delete.tap()
+    app.alerts.buttons["Delete"].tap()
+    XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
+    app.buttons["Fix & Manage"].tap()
+    let recentlyDeleted = app.buttons.containing(.staticText, identifier: "Recently Deleted").firstMatch
+    XCTAssertTrue(recentlyDeleted.waitForExistence(timeout: 5))
+    recentlyDeleted.tap()
+    let restore = app.buttons["Restore " + name]
+    for _ in 0..<4 where !restore.isHittable { app.swipeUp() }
+    XCTAssertTrue(restore.isHittable)
+    restore.tap()
+    XCTAssertFalse(restore.exists)
+    app.buttons["Contacts"].tap()
+    XCTAssertTrue(app.buttons["person-" + name].waitForExistence(timeout: 5))
+  }
+
   private func verifyMaskedPhoneEndingsInDuplicateRows() {
     continueAfterFailure = false
     let app = XCUIApplication()

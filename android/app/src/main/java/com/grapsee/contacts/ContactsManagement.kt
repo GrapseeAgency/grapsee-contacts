@@ -33,17 +33,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class MgConfirmation(val title:String,val detail:String,val action:String,val run:()->Unit)
-private data class MgBackup(val file:File,val count:Int,val date:Long)
+private data class MgBackup(val file:File,val count:Int?,val date:Long)
 private const val MAX_CONTACT_BYTES=12*1024*1024
 private fun InputStream.boundedText():String {
     val buffer=ByteArray(8192); val out=java.io.ByteArrayOutputStream()
     while(true){val count=read(buffer);if(count<0)break;require(out.size()+count<=MAX_CONTACT_BYTES);out.write(buffer,0,count)}
-    return out.toByteArray().toString(Charsets.UTF_8)
+    return Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
 }
 private fun backupFolder(ctx:Context)=File(ctx.noBackupFilesDir,"contacts-local-backups")
 private fun loadBackups(ctx:Context):List<MgBackup> = backupFolder(ctx).listFiles()
-    ?.filter{it.isFile && it.name.endsWith(".json") && it.length()<=MAX_CONTACT_BYTES}
-    ?.mapNotNull{ file->runCatching{MgBackup(file,file.inputStream().use{ContactDocument.decode(it.boundedText())}.size,file.lastModified())}.getOrNull()}
+    ?.filter{it.isFile && it.name.endsWith(".json")}
+    ?.map{file -> MgBackup(file,runCatching{file.inputStream().use{LocalContactFiles.parse(it.boundedText())}.size}.getOrNull(),file.lastModified())}
     ?.sortedByDescending{it.date}.orEmpty()
 private fun makeBackup(ctx:Context,rows:List<Contact>){
     val folder=backupFolder(ctx);check(folder.exists()||folder.mkdirs())
@@ -67,7 +67,6 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
     var backups by remember{mutableStateOf<List<MgBackup>>(emptyList())}
     var fileBusy by remember{mutableStateOf(false)}
     var exporting by remember{mutableStateOf<MgExport?>(null)}
-    val book=ManagedBook(vm.rows,vm.trash)
     val busy=vm.loading||fileBusy
     val refreshBackups:()->Unit={scope.launch{backups=withContext(Dispatchers.IO){loadBackups(context)}};Unit}
     LaunchedEffect(page){if(page=="import")backups=withContext(Dispatchers.IO){loadBackups(context)}}
@@ -83,34 +82,40 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
         if(uri!=null){
             fileBusy=true;scope.launch{
                 try{val incoming=withContext(Dispatchers.IO){context.contentResolver.openInputStream(uri)?.use{LocalContactFiles.parse(it.boundedText())}?:error("No file")};previewImport(incoming)}
-                catch(_:Exception){info="This file could not be imported safely. Use a supported vCard with at most two phone/email values, Grapsee CSV or Grapsee JSON backup. Unsupported fields or malformed data are not silently discarded."}
+                catch(_:Exception){info="This file could not be imported safely. Use a supported vCard with at most two phone/email values, Grapsee CSV or Grapsee JSON backup. Unsupported fields, structured details or malformed data are rejected rather than silently discarded."}
                 finally{fileBusy=false}
             }
         }
     }
-    val vcardPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/vcard")){uri:Uri?->
+    fun finishExport(uri:Uri?){
         val request=exporting;exporting=null
-        if(uri!=null&&request!=null){fileBusy=true;scope.launch{
-            try{withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri,"w")?.use{it.write(request.bytes)}?:error("No destination")};info="vCard saved to the destination you chose."}
-            catch(_:Exception){info="Could not save the vCard. Check the selected file destination."}
+        if(uri==null)return
+        if(request==null){info="Export was interrupted. The selected file may be empty; start the export again.";return}
+        fileBusy=true;scope.launch{
+            try{withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri,"w")?.use{it.write(request.bytes)}?:error("No destination")}
+                info="File saved to the destination you chose. Keep it private."}
+            catch(_:Exception){info="Could not finish writing the file. The selected destination may contain an incomplete file."}
             finally{fileBusy=false}
-        }}
+        }
     }
-    val csvPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")){uri:Uri?->
-        val request=exporting;exporting=null
-        if(uri!=null&&request!=null){fileBusy=true;scope.launch{
-            try{withContext(Dispatchers.IO){context.contentResolver.openOutputStream(uri,"w")?.use{it.write(request.bytes)}?:error("No destination")};info="CSV saved to the destination you chose."}
-            catch(_:Exception){info="Could not save the CSV. Check the selected file destination."}
-            finally{fileBusy=false}
-        }}
-    }
-    fun export(csv:Boolean){
-        val rows=vm.rows.toList();val kind=if(csv)"CSV" else "vCard"
-        confirmation=MgConfirmation("Export ${rows.size} contacts?","Your private contacts will be written as an unencrypted $kind file to a destination you select. Keep it private. This will not share device contacts.","Choose file"){
-            val raw=(if(csv) LocalContactFiles.csv(rows) else LocalContactFiles.vcard(rows)).toByteArray(Charsets.UTF_8)
-            if(raw.size>MAX_CONTACT_BYTES){info="This export exceeds the 12 MiB safety limit.";return@MgConfirmation}
-            exporting=MgExport(if(csv)"text/csv" else "text/vcard",if(csv)"grapsee_contacts.csv" else "grapsee_contacts.vcf",raw)
-            if(csv)csvPicker.launch(exporting!!.name)else vcardPicker.launch(exporting!!.name)
+    val vcardPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/vcard"),::finishExport)
+    val csvPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv"),::finishExport)
+    val jsonPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json"),::finishExport)
+    fun export(kind:String){
+        val rows=vm.rows.toList()
+        confirmation=MgConfirmation("Export ${rows.size} contacts?","Your active private contacts will be written as an unencrypted $kind file to a destination you select. Labels, pinned slots, My Card selection, Trash and device contacts are not included. JSON preserves every supported contact field; other apps may not preserve Grapsee's custom vCard fields.","Choose file"){
+            fileBusy=true;scope.launch{
+                try{
+                    val raw=withContext(Dispatchers.IO){
+                        when(kind){"CSV"->LocalContactFiles.csv(rows);"JSON"->ContactDocument.encode(rows);else->LocalContactFiles.vcard(rows)}
+                            .toByteArray(Charsets.UTF_8).also{require(it.size<=MAX_CONTACT_BYTES)}
+                    }
+                    val suffix=when(kind){"CSV"->"csv";"JSON"->"json";else->"vcf"}
+                    exporting=MgExport(when(kind){"CSV"->"text/csv";"JSON"->"application/json";else->"text/vcard"},"grapsee_contacts.$suffix",raw)
+                    when(kind){"CSV"->csvPicker.launch(exporting!!.name);"JSON"->jsonPicker.launch(exporting!!.name);else->vcardPicker.launch(exporting!!.name)}
+                }catch(_:Exception){exporting=null;info="Export could not be prepared safely. Try an active-contact JSON export for unsupported vCard text, or reduce the size below 12 MiB."}
+                finally{fileBusy=false}
+            }
         }
     }
     fun mergeable(g:DuplicateGroup):Boolean = LocalManagement.mergeCandidate(g)!=null &&
@@ -118,21 +123,22 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
     fun merge(groups:List<DuplicateGroup>){
         val count=groups.sumOf { it.rows.size-1 }
         if(count==0)return
-        confirmation=MgConfirmation("Merge ${groups.size} duplicate groups?","Only matching contacts with non-conflicting fields will merge. ${count} removed records will remain recoverable in Recently Deleted for 30 days.","Merge"){
+        confirmation=MgConfirmation("Merge ${groups.size} duplicate groups?","Only matching contacts without conflicting fields, labels, pinned slots or My Card assignments will merge. ${count} removed donor records can be restored separately from Recently Deleted for 30 days. Restoring a donor does not undo the merged contact.","Merge"){
             try{require(groups.all(::mergeable));vm.commitManaged(LocalManagement.merge(ManagedBook(vm.rows,vm.trash),groups)){info="Duplicates merged."}}
             catch(_:Exception){info="These contacts changed or contain conflicting fields. Review them again."}
         }
     }
     fun restore(ids:Set<String>){
         if(ids.isEmpty())return
-        confirmation=MgConfirmation("Restore ${ids.size} contacts?","Restore to your private address book. Existing active contacts are not overwritten.","Restore"){
+        confirmation=MgConfirmation("Restore ${ids.size} contacts?","Restore separate records to your private address book. Existing active contacts are not overwritten. Restoring a previously merged donor does not undo the merge.","Restore"){
             vm.commitManaged(LocalManagement.restore(ManagedBook(vm.rows,vm.trash),ids)){selected=emptySet()}
         }
     }
     fun purge(ids:Set<String>){
         if(ids.isEmpty())return
         confirmation=MgConfirmation("Permanently delete ${ids.size} contacts?","These records will be removed from Recently Deleted and cannot be restored in the app. Previously created backups and exported files are not affected.","Delete permanently"){
-            vm.commitManaged(LocalManagement.purge(ManagedBook(vm.rows,vm.trash),ids)){metadata.forgetPrivateIds(ids);vm.device.clearLocalCardIf(ids);selected=emptySet()}
+            val actual=vm.trash.map{it.contact.id}.toSet().intersect(ids)
+            vm.commitManaged(LocalManagement.purge(ManagedBook(vm.rows,vm.trash),actual)){metadata.forgetPrivateIds(actual);vm.device.clearLocalCardIf(actual);selected=emptySet()}
         }
     }
     val groups=remember(vm.rows,ignored){LocalManagement.scan(vm.rows).filterNot{it.key in ignored}}
@@ -146,7 +152,7 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
             Text(title,Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
             when(page){
                 "duplicates"->IconTap("refresh","Rescan duplicates",p.ink){ignored=emptySet()}
-                "import"->IconTap("info","Backup information",p.ink){info="Backups are private, local files created on request. Grapsee cloud sync, SIM access and secure-link sharing are not connected in this build."}
+                "import"->IconTap("info","Backup information",p.ink){info="Local snapshots contain active private contacts only; they do not survive uninstall or clearing app data and do not include labels, pinned slots, My Card or Trash. Export JSON to a separately chosen file for a durable copy. Grapsee cloud sync, SIM access and secure-link sharing are unavailable."}
                 else->TextButton(enabled=!busy&&actualIds.isNotEmpty(),onClick={purge(actualIds)}){Text("Empty Trash",color=if(actualIds.isEmpty())p.muted else Color(0xffb83536),fontWeight=FontWeight.Medium,fontSize=13.sp)}
             }
             IconTap("more","More management options",p.ink){managementMenu=true}
@@ -216,8 +222,9 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                     }}
                     item{MgCaption("EXPORT CONTACTS",p)}
                     item{MgCard(p){
-                        MgRow("export","Export to .vcf (vCard)","Export all ${vm.rows.size} private contacts",p){if(!busy)export(false)}
-                        MgDivider(p);MgRow("file","Export to CSV Spreadsheet","Export readable table format",p){if(!busy)export(true)}
+                        MgRow("export","Export to .vcf (vCard)","Export all ${vm.rows.size} private contacts",p){if(!busy)export("vCard")}
+                        MgDivider(p);MgRow("file","Export to CSV Spreadsheet","Export readable table format",p){if(!busy)export("CSV")}
+                        MgDivider(p);MgRow("file","Export Private JSON Backup","Durable copy of active contact fields (no labels or Trash)",p){if(!busy)export("JSON")}
                         MgDivider(p);MgRow("share","Share All Contacts","Remote secure links not available",p){info="Use an explicit file export; Grapsee never automatically sends contacts."}
                         MgDivider(p);MgRow("sim","Export to SIM Card","SIM export not available",p){info="No SIM writing permission is requested."}
                     }}
@@ -241,10 +248,10 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                         Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                             Glyph("file",p.ink,23);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){
                                 Text("grapsee_contacts_${DateFormat.getDateInstance().format(Date(snapshot.date))}",color=p.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
-                                Text("${snapshot.file.length()/1024} KB • ${snapshot.count} contacts",color=p.muted,fontSize=11.sp)
+                                Text("${snapshot.file.length()/1024} KB • ${snapshot.count?.let{"$it contacts"} ?: "Unreadable backup"}",color=p.muted,fontSize=11.sp)
                             }
-                            OutlinedButton(enabled=!busy,onClick={fileBusy=true;scope.launch{
-                                try{val incoming=withContext(Dispatchers.IO){snapshot.file.inputStream().use{ContactDocument.decode(it.boundedText())}};previewImport(incoming)}
+                            OutlinedButton(enabled=!busy&&snapshot.count!=null,onClick={fileBusy=true;scope.launch{
+                                try{val incoming=withContext(Dispatchers.IO){snapshot.file.inputStream().use{LocalContactFiles.parse(it.boundedText())}};previewImport(incoming)}
                                 catch(_:Exception){info="Backup is unreadable. Nothing was changed."}
                                 finally{fileBusy=false}
                             }},contentPadding=PaddingValues(horizontal=8.dp,vertical=4.dp)){Text("Restore",fontSize=11.sp)}
@@ -264,8 +271,8 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                         Row(Modifier.padding(14.dp),verticalAlignment=Alignment.Top){
                             Glyph("trash",p.muted,28);Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f)){
-                                Text("Items here will be permanently deleted after 30 days",fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
-                                Spacer(Modifier.height(5.dp));Text("Currently storing ${currentTrash.size} contacts deleted from your private Grapsee address book. Backups are separate.",fontSize=12.sp,color=p.muted)
+                                Text("Items expire after 30 days",fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
+                                Spacer(Modifier.height(5.dp));Text("Currently storing ${currentTrash.size} contacts deleted from your private Grapsee address book. Expired records are removed when the book is reopened or saved. Backups are separate.",fontSize=12.sp,color=p.muted)
                             }
                             TextButton(enabled=!busy&&actualIds.isNotEmpty(),onClick={restore(actualIds)}){Text("Restore All",color=p.cobalt,fontSize=12.sp)}
                         }

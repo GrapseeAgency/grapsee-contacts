@@ -37,49 +37,88 @@ import androidx.core.content.FileProvider
 
 /** Escapes values as vCard text, never treating stored text as a vCard directive. Notes omitted by default. */
 internal object ProfileVCard {
-    private fun escape(v:String) = v.replace("\\","\\\\").replace("\r\n","\\n").replace("\r","\\n").replace("\n","\\n")
-        .replace(";","\\;").replace(",","\\,")
-    fun build(name:String,phones:List<String>,emails:List<String>,org:String): String = buildString {
-        append("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:").append(escape(name)).append("\r\nN:").append(escape(name)).append(";;;;\r\n")
-        phones.filter { it.isNotBlank() }.distinct().forEach { append("TEL:").append(escape(it)).append("\r\n") }
-        emails.filter { it.isNotBlank() }.distinct().forEach { append("EMAIL:").append(escape(it)).append("\r\n") }
-        if(org.isNotBlank()) append("ORG:").append(escape(org)).append("\r\n")
-        append("END:VCARD\r\n")
+    private fun escape(v:String):String {
+        require('\r' !in v && '\u0000' !in v) { "Unsupported vCard control character" }
+        return v.replace("\\","\\\\").replace("\n","\\n")
+            .replace(";","\\;").replace(",","\\,")
+    }
+    // Fold at UTF-8 boundaries; the continuation leading space counts toward 75 octets.
+    private fun fold(line:String):String=buildString {
+        var bytes=0
+        line.codePoints().forEach { point ->
+            val glyph=String(Character.toChars(point))
+            val length=glyph.toByteArray(Charsets.UTF_8).size
+            if(bytes+length>75){append("\r\n ");bytes=1}
+            append(glyph);bytes+=length
+        }
+    }
+    fun build(name:String,phones:List<String>,emails:List<String>,org:String):String {
+        val lines=mutableListOf("BEGIN:VCARD","VERSION:3.0","FN:"+escape(name),"N:"+escape(name)+";;;;")
+        phones.filter{it.isNotBlank()}.distinct().forEach{lines+="TEL:"+escape(it)}
+        emails.filter{it.isNotBlank()}.distinct().forEach{lines+="EMAIL:"+escape(it)}
+        if(org.isNotBlank())lines+="ORG:"+escape(org)
+        lines+="END:VCARD"
+        val data=lines.joinToString("\r\n",postfix="\r\n",transform=::fold)
+        require(data.toByteArray(Charsets.UTF_8).size<=1024*1024) { "Card too large" }
+        return data
     }
 }
-internal data class ContactSharing(val save:(String)->Unit,val share:(String)->Unit)
-@Composable internal fun rememberContactSharing(notice:(String)->Unit):ContactSharing {
+internal data class ContactSharing(val save:(String,Boolean)->Unit,val share:(String,Boolean)->Unit)
+private data class ConfirmedCardExport(val contents:String,val device:Boolean)
+@Composable internal fun rememberContactSharing(deviceAllowed:()->Boolean,foreground:()->Boolean,notice:(String)->Unit):ContactSharing {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    LaunchedEffect(ctx) { withContext(Dispatchers.IO) { java.io.File(ctx.cacheDir,"contact-share").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>24*60*60*1000L}?.forEach{it.delete()} } }
-    var payload by remember { mutableStateOf<String?>(null) }
+    val allowed by rememberUpdatedState(deviceAllowed)
+    val visible by rememberUpdatedState(foreground)
+    val onNotice by rememberUpdatedState(notice)
+    LaunchedEffect(ctx) { withContext(Dispatchers.IO) {
+        runCatching { java.io.File(ctx.cacheDir,"contact-share").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>24*60*60*1000L}?.forEach{it.delete()} }
+    } }
+    var payload by remember { mutableStateOf<ConfirmedCardExport?>(null) }
+    val deviceConsent=deviceAllowed()
+    LaunchedEffect(deviceConsent){if(!deviceConsent&&payload?.device==true)payload=null}
     val launcher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-vcard")) { uri ->
         val data=payload
         payload=null
-        if(uri!=null && data!=null) scope.launch {
-            try {
-                withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri,"wt")?.use { it.write(data.toByteArray(Charsets.UTF_8)) } ?: error("File unavailable") }
-                notice("vCard saved to the location you selected.")
-            } catch (_:Exception) { notice("Could not save this vCard.") }
+        if(uri!=null) {
+            if(data==null||(data.device&&!allowed()))onNotice("Card data is no longer available. No contact contents were written.")
+            else scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { if(data.device&&!allowed())error("Device permission revoked");ctx.contentResolver.openOutputStream(uri,"wt")?.use { it.write(data.contents.toByteArray(Charsets.UTF_8)) } ?: error("File unavailable") }
+                    onNotice("vCard saved to the location you selected.")
+                } catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch (_:Exception) { onNotice("Could not save this vCard.") }
+            }
         }
     }
-    return ContactSharing({ data -> payload=data;launcher.launch("grapsee-contact.vcf") },{ data ->
-        scope.launch {
+    return ContactSharing({ data,isDevice ->
+        if(!visible()||(isDevice&&!allowed()))onNotice("This contact is no longer available.")
+        else try{payload=ConfirmedCardExport(data,isDevice);launcher.launch("grapsee-contact.vcf")}
+        catch(_:Exception){payload=null;onNotice("Could not open a file picker.")}
+    },{ data,isDevice ->
+        if(!visible()||(isDevice&&!allowed()))onNotice("This contact is no longer available.")
+        else scope.launch {
+            var made:java.io.File?=null
+            var handedOff=false
             try {
                 val uri=withContext(Dispatchers.IO) {
                     val folder=java.io.File(ctx.cacheDir,"contact-share").apply { mkdirs() }
-                    // Keep only short-lived, user-requested exports. Delete expired prior copies.
                     folder.listFiles()?.filter { System.currentTimeMillis()-it.lastModified()>24*60*60*1000L }?.forEach { it.delete() }
                     val file=java.io.File(folder,"contact-"+UUID.randomUUID()+".vcf")
+                    made=file
                     file.writeText(data,Charsets.UTF_8)
                     FileProvider.getUriForFile(ctx,ctx.packageName+".share",file)
                 }
+                if(!visible()||(isDevice&&!allowed())){onNotice("The contact is no longer available.");return@launch}
                 val intent=Intent(Intent.ACTION_SEND).setType("text/x-vcard")
                     .putExtra(Intent.EXTRA_STREAM,uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     .apply { clipData=ClipData.newUri(ctx.contentResolver,"Grapsee contact",uri) }
                 ctx.startActivity(Intent.createChooser(intent,"Share contact"))
-            } catch (_:Exception) { notice("Could not open a sharing app.") }
+                handedOff=true
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch (_:Exception) { onNotice("Could not open a sharing app.") }
+            finally{if(!handedOff)withContext(Dispatchers.IO+kotlinx.coroutines.NonCancellable){made?.delete()}}
         }
     })
 }
@@ -87,6 +126,7 @@ internal data class ContactSharing(val save:(String)->Unit,val share:(String)->U
 @Composable internal fun ContactProfilePage(
     entry:Entry, isCard:Boolean, back:()->Unit, edit:()->Unit, favorite:()->Unit,
     onDelete:()->Unit, setCard:()->Unit, sharing:ContactSharing, notice:(String)->Unit,
+    clearCard:()->Unit,sourceAvailable:()->Boolean,
 ) {
     val p=homeColors()
     val ctx=LocalContext.current
@@ -100,7 +140,12 @@ internal data class ContactSharing(val save:(String)->Unit,val share:(String)->U
     var includeOrg by remember { mutableStateOf(true) }
     val phones=entry.phones
     val emails=entry.emails
+    fun checkSource():Boolean {
+        if(sourceAvailable())return true
+        sheet=null;qrPayload=null;notice("This contact is no longer available.");return false
+    }
     fun launch(intent:Intent) {
+        if(!checkSource())return
         try { ctx.startActivity(intent) } catch (_:Exception) { notice("No compatible app accepted this action.") }
     }
     fun phoneAction(n:String,message:Boolean=false) {
@@ -113,25 +158,29 @@ internal data class ContactSharing(val save:(String)->Unit,val share:(String)->U
         if(safe==null) notice("This email address cannot be opened.") else launch(Intent(Intent.ACTION_SENDTO,Uri.fromParts("mailto",safe,null)))
     }
     fun copy(value:String) {
-        val clip=ClipData.newPlainText("Contact",value)
-        clip.description.extras=android.os.PersistableBundle().apply{putBoolean("android.content.extra.IS_SENSITIVE",true)}
-        (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
-        notice("Copied to clipboard.")
+        if(!checkSource())return
+        try{
+            val clip=ClipData.newPlainText("Contact",value)
+            clip.description.extras=android.os.PersistableBundle().apply{putBoolean("android.content.extra.IS_SENSITIVE",true)}
+            (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+            notice("Copied to clipboard.")
+        }catch(_:Exception){notice("The clipboard is not available.")}
     }
     fun communicate(mode:String) {
-        val choices=if(mode=="email") emails.filter { Contact(email=it).mailAddress()!=null } else phones.filter { Contact(phone=it).dialDigits()!=null }
+        if(!checkSource())return
+        val choices=if(mode=="email") emails.filter { Contact(email=it).mailAddress()!=null }.distinctBy{Contact(email=it).mailAddress()} else phones.filter { Contact(phone=it).dialDigits()!=null }.distinctBy{Contact(phone=it).dialDigits()}
         if(choices.size==1) { if(mode=="email") emailAction(choices[0]) else phoneAction(choices[0],mode=="message") }
         else if(choices.size>1) sheet=mode
         else notice("No valid "+if(mode=="email") "email address is saved." else "number is saved.")
     }
-    fun share(mode:String) { shareMode=mode;includePhones=true;includeEmails=true;includeOrg=true;sheet="confirm-share" }
+    fun share(mode:String) { if(!checkSource())return;shareMode=mode;includePhones=true;includeEmails=true;includeOrg=true;sheet="confirm-share" }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal=9.dp).padding(top=22.dp),verticalAlignment=Alignment.CenterVertically) {
             IconTap("back","People",p.ink,action=back)
             if(isCard)Text("My Card",fontSize=20.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
             Spacer(Modifier.weight(1f))
             if(isCard) IconTap("contacts","My card options",p.ink) { sheet="menu" }
-            else IconTap(if(c.favorite)"star-fill" else "star",if(c.favorite)"Favorited" else "Add to favorites",if(c.favorite)p.cobalt else p.ink,action=favorite)
+            else IconTap(if(c.favorite)"star-fill" else "star",if(isDevice)"Manage favorite in device contacts" else if(c.favorite)"Favorited" else "Add to favorites",if(c.favorite)p.cobalt else p.ink,action=favorite)
             IconTap("edit","Edit",p.ink,action=edit)
             IconTap("more","More contact actions",p.ink) { sheet="menu" }
         }
@@ -146,6 +195,7 @@ internal data class ContactSharing(val save:(String)->Unit,val share:(String)->U
             Text(c.name,fontSize=20.sp,fontWeight=FontWeight.SemiBold,color=p.ink,textAlign=TextAlign.Center)
             val orgCaption=listOf(c.title,c.organization).filter{it.isNotBlank()}.joinToString(" • ")
             if(orgCaption.isNotBlank()) Text(orgCaption,fontSize=12.sp,color=p.muted,textAlign=TextAlign.Center)
+            if(isDevice)Text("Device contact · managed by your device",fontSize=10.sp,color=p.muted)
             Spacer(Modifier.height(5.dp))
             if(isCard) Text("My Profile Card • "+if(isDevice)"Device contact" else "Local",fontSize=11.sp,color=p.cobalt,modifier=Modifier.clip(RoundedCornerShape(12.dp)).background(p.pill).padding(horizontal=9.dp,vertical=3.dp))
             else Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -203,7 +253,7 @@ internal data class ContactSharing(val save:(String)->Unit,val share:(String)->U
                     }
                 } else {
                     Caption("LABELS & GROUPS",p)
-                    ProfileField("tag",entry.groups.sorted().joinToString(", ").ifBlank{"Unlabeled"},"",null,p,null)
+                    ProfileField("tag",if(entry.system?.groupsKnown==false)"Device labels unavailable" else entry.groups.sorted().joinToString(", ").ifBlank{"Unlabeled"},"",null,p,null)
                     ProfileRule(p)
                     Column(Modifier.padding(horizontal=8.dp,vertical=6.dp).fillMaxWidth().background(p.canvas,RoundedCornerShape(9.dp)).padding(8.dp)) {
                         Text("RECENT INTERACTIONS",fontSize=11.sp,fontWeight=FontWeight.Medium,color=p.muted)
@@ -237,7 +287,8 @@ internal data class ContactSharing(val save:(String)->Unit,val share:(String)->U
             SheetRow("share","Share Contact","Choose which fields to share.",p){share("share")}
             SheetRow("export","Export vCard","Save the selected fields to a file.",p){share("save")}
             SheetRow("edit","Edit",if(isDevice)"Open the device’s contact editor." else "Edit private contact.",p){sheet=null;edit()}
-            if(!isCard)SheetRow("person","Set as My Card","Use this contact for your local profile.",p){sheet=null;setCard()}
+            if(!isCard)SheetRow("person","Set as My Card","Use this contact for your current address book profile.",p){sheet=null;if(checkSource())setCard()}
+            if(isCard)SheetRow("close","Clear My Card selection","The contact itself is not deleted.",p){sheet=null;clearCard()}
             if(!isDevice&&!isCard)SheetRow("trash","Delete contact","Move to Recently Deleted.",p){sheet=null;onDelete()}
             if(isDevice)SheetRow("contacts","Open in device contacts","Manage this contact in the system app.",p){sheet=null;launch(Intent(Intent.ACTION_VIEW,entry.system!!.lookup))}
         }
@@ -256,9 +307,12 @@ internal data class ContactSharing(val save:(String)->Unit,val share:(String)->U
             Row(verticalAlignment=Alignment.CenterVertically){Checkbox(includeEmails,{includeEmails=it},enabled=emails.isNotEmpty());Text("Email addresses (${emails.size})")}
             Row(verticalAlignment=Alignment.CenterVertically){Checkbox(includeOrg,{includeOrg=it},enabled=c.organization.isNotBlank());Text("Organization")}
             Button(onClick={
-                val data=ProfileVCard.build(c.name,if(includePhones)phones else emptyList(),if(includeEmails)emails else emptyList(),if(includeOrg)c.organization else "")
-                sheet=null
-                when(shareMode){"qr"->qrPayload=data;"save"->sharing.save(data);else->sharing.share(data)}
+                if(checkSource()){
+                    val data=runCatching{ProfileVCard.build(c.name,if(includePhones)phones else emptyList(),if(includeEmails)emails else emptyList(),if(includeOrg)c.organization else "")}.getOrNull()
+                    sheet=null
+                    if(data==null)notice("These fields cannot be represented safely in a vCard. For private contacts, use the local JSON export instead.")
+                    else when(shareMode){"qr"->qrPayload=data;"save"->sharing.save(data,isDevice);else->sharing.share(data,isDevice)}
+                }
             },modifier=Modifier.fillMaxWidth()){Text(if(shareMode=="qr")"Show QR code" else if(shareMode=="save")"Choose save location" else "Choose sharing app")}
         }
     }

@@ -8,6 +8,7 @@ import android.content.res.Resources
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
+import android.os.CancellationSignal
 import android.os.Looper
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds
@@ -30,8 +31,22 @@ internal data class DevicePerson(
     val emails: List<String> = emptyList(),
     val phoneLabels: Map<String,String> = emptyMap(),
     val emailLabels: Map<String,String> = emptyMap(),
+    val groupsKnown:Boolean = true,
 )
 internal data class DeviceDirectory(val people: List<DevicePerson> = emptyList())
+
+/** Preserve ordinary opaque lookup keys and disambiguate any duplicate provider keys without collisions. */
+internal fun distinctProviderIdentities(keys:Map<Long,String>):Map<Long,String>{
+    val counts=keys.values.groupingBy{it}.eachCount()
+    val reserved=keys.values.toMutableSet()
+    return keys.toSortedMap().mapValues{(row,key)->
+        if(counts.getValue(key)==1)key else {
+            var candidate="$key#provider:$row"
+            while(!reserved.add(candidate))candidate+="#"
+            candidate
+        }
+    }
+}
 
 /** Read only system provider adapter. Device rows are never inserted into LocalBook. */
 internal object AndroidContacts {
@@ -39,7 +54,7 @@ internal object AndroidContacts {
     private val D = ContactsContract.Data.CONTENT_URI
     private val G = ContactsContract.Groups.CONTENT_URI
 
-    fun read(resolver: ContentResolver, resources: Resources): DeviceDirectory {
+    fun read(resolver: ContentResolver, resources: Resources, signal: CancellationSignal): DeviceDirectory {
         data class Row(
             val contact: Contact,
             val lookup: Uri,
@@ -59,8 +74,9 @@ internal object AndroidContacts {
         )
         val rows = linkedMapOf<Long, Row>()
         val names = arrayOf("_id", "lookup", "display_name", "starred", "photo_thumb_uri")
-        resolver.query(C, names, null, null, null)?.use { cursor ->
+        resolver.query(C, names, null, null, null,signal)?.use { cursor ->
             while (cursor.moveToNext()) {
+                signal.throwIfCanceled()
                 val id = cursor.getLong(0)
                 val lookupKey = cursor.getString(1) ?: continue
                 val uri = ContactsContract.Contacts.getLookupUri(id, lookupKey) ?: continue
@@ -71,11 +87,13 @@ internal object AndroidContacts {
             }
         } ?: error("Contacts unavailable")
         val groupNames = mutableMapOf<Long, String>()
-        resolver.query(G, arrayOf("_id","title","deleted","auto_add","favorites"), null, null, null)?.use { cursor ->
+        val groupsKnown=try { resolver.query(G, arrayOf("_id","title","deleted","auto_add","favorites"), null, null, null,signal)?.use { cursor ->
             while (cursor.moveToNext()) {
+                signal.throwIfCanceled()
                 if (cursor.getInt(2)==0 && cursor.getInt(3)==0 && cursor.getInt(4)==0) cursor.getString(1)?.takeIf { it.isNotBlank() }?.let { groupNames[cursor.getLong(0)] = it }
             }
-        } ?: error("Groups unavailable")
+            true
+        } ?: false } catch (_:IllegalArgumentException) { false } catch (_:UnsupportedOperationException) { false } catch (_:SecurityException) { false }
         val types = arrayOf(
             CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
             CommonDataKinds.Email.CONTENT_ITEM_TYPE,
@@ -87,8 +105,9 @@ internal object AndroidContacts {
             CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
         )
         resolver.query(D, arrayOf("contact_id", "mimetype", "data1", "data2", "data3", "data4", "data5"),
-            "mimetype IN (" + types.joinToString(",") { "?" } + ")", types, "is_super_primary DESC,is_primary DESC,_id ASC")?.use { cursor ->
+            "mimetype IN (" + types.joinToString(",") { "?" } + ")", types, "is_super_primary DESC,is_primary DESC,_id ASC",signal)?.use { cursor ->
             while (cursor.moveToNext()) {
+                signal.throwIfCanceled()
                 val row = rows[cursor.getLong(0)] ?: continue
                 val value = cursor.getString(2)?.takeIf { it.isNotBlank() } ?: continue
                 when (cursor.getString(1)) {
@@ -113,12 +132,16 @@ internal object AndroidContacts {
                 }
             }
         } ?: error("Contact details unavailable")
-        return DeviceDirectory(rows.values.map { row ->
-            DevicePerson(row.contact.copy(phone = row.phones.firstOrNull().orEmpty(), organization = row.organization,
+        signal.throwIfCanceled()
+        // A malformed/transitioning provider must not produce duplicate list keys.
+        val identities=distinctProviderIdentities(rows.mapValues{it.value.contact.id})
+        return DeviceDirectory(rows.map { (providerId,row) ->
+            val identity=identities.getValue(providerId)
+            DevicePerson(row.contact.copy(id=identity,phone = row.phones.firstOrNull().orEmpty(), organization = row.organization,
                 email = row.emails.firstOrNull().orEmpty(), note=row.note,title=row.title,department=row.department,
                 birthday=row.birthday,website=row.website,address=row.address,secondaryPhone=row.phones.getOrNull(1).orEmpty(),
-                secondaryEmail=row.emails.getOrNull(1).orEmpty()), row.lookup, row.photo, row.phones.toList(), row.labels.toSet(),
-                row.emails.toList(), row.phoneLabels.toMap(), row.emailLabels.toMap())
+                secondaryEmail=row.emails.getOrNull(1).orEmpty()), row.lookup, row.photo, row.phones.toList(), if(groupsKnown)row.labels.toSet()else emptySet(),
+                row.emails.toList(), row.phoneLabels.toMap(), row.emailLabels.toMap(),groupsKnown)
         })
     }
 
@@ -141,21 +164,39 @@ internal class DeviceContactsState(private val app: Application, private val sco
         private set
     var deviceCard by mutableStateOf(prefs.getString("device-card", null))
         private set
-    private var foreground = false
+    var foreground by mutableStateOf(false)
+        private set
+    var sessionGeneration by mutableStateOf(0)
+        private set
     private var registered = false
     private var job: Job? = null
+    private var cancellation: CancellationSignal? = null
     private var generation = 0
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) { reload() }
     }
     fun hasPermission() = app.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+    fun canUseDevice():Boolean {
+        if(!enabled || !foreground) return false
+        if(!hasPermission()) {
+            revoke()
+            return false
+        }
+        return true
+    }
+    private fun revoke() {
+        disconnect()
+        error="Device contact permission is off. Your private Grapsee address book is unchanged."
+    }
     fun connect() {
-        if (!hasPermission()) return
+        if (!hasPermission()) { error="Device contact permission was not granted."; return }
+        sessionGeneration++
         enabled = true
         prefs.edit().putBoolean("device", true).apply()
         if (foreground) resume()
     }
     fun disconnect() {
+        sessionGeneration++
         enabled = false
         deviceCard = null
         error = null
@@ -163,9 +204,11 @@ internal class DeviceContactsState(private val app: Application, private val sco
         clear()
     }
     fun clearLocalCardIf(ids:Set<String>){if(localCard?.let{it in ids}==true){localCard=null;prefs.edit().remove("local-card").apply()}}
+    fun reconcileLocalCard(keep:Set<String>) { localCard?.let { if(it !in keep) clearLocalCardIf(setOf(it)) } }
     fun setCard(id: String?) {
         // Persist a user-chosen identifier only, never a copy of provider contact data.
         if (enabled) {
+            if(id!=null && (!canUseDevice() || directory.people.none { it.contact.id==id })) return
             deviceCard = id
             prefs.edit().putString("device-card", id).apply()
         } else {
@@ -176,55 +219,66 @@ internal class DeviceContactsState(private val app: Application, private val sco
     fun resume() {
         foreground = true
         if (!enabled) return
-        if (!hasPermission()) {
-            disconnect()
-            error = "Device access is off. Your private Grapsee address book is unchanged."
-            return
-        }
+        if (!hasPermission()) { revoke();return }
         if (!registered) {
             try {
                 AndroidContacts.observe(app.contentResolver, observer)
                 registered = true
             } catch (_: Exception) {
-                app.contentResolver.unregisterContentObserver(observer)
+                runCatching { app.contentResolver.unregisterContentObserver(observer) }
             }
         }
         reload()
     }
     fun pause() {
         foreground = false
+        sessionGeneration++
         clear()
     }
     private fun clear() {
         generation++
+        cancellation?.cancel()
+        cancellation=null
         job?.cancel()
+        job=null
         directory = DeviceDirectory()
         busy = false
-        if (registered) app.contentResolver.unregisterContentObserver(observer)
+        if (registered) runCatching { app.contentResolver.unregisterContentObserver(observer) }
         registered = false
     }
     fun reload() {
-        if (!foreground || !enabled || !hasPermission()) {
-            if (enabled && !hasPermission()) disconnect()
-            return
-        }
+        if (!canUseDevice()) return
         val current = ++generation
+        cancellation?.cancel()
         job?.cancel()
+        val signal=CancellationSignal()
+        cancellation=signal
         busy = true
         error = null
+        // Provider invalidation immediately makes the old directory non-actionable.
+        directory=DeviceDirectory()
         job = scope.launch {
             try {
                 delay(120) // Coalesce bursts of provider invalidations.
-                val result = withContext(Dispatchers.IO) { AndroidContacts.read(app.contentResolver, app.resources) }
-                if (current == generation && foreground && enabled && hasPermission()) directory = result
+                val result = withContext(Dispatchers.IO) { AndroidContacts.read(app.contentResolver, app.resources,signal) }
+                if (current == generation && canUseDevice()) {
+                    directory=result
+                    if(!registered)error="Live device contact updates are unavailable. Refresh to reload the current directory."
+                    // A vanished chosen system identity is not silently reassigned.
+                    val chosen=deviceCard
+                    if(chosen!=null && result.people.none{it.contact.id==chosen}){
+                        deviceCard=null;prefs.edit().remove("device-card").apply()
+                    }
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
                 if (current != generation) return@launch
                 directory = DeviceDirectory()
-                error = "Device contacts are unavailable. Try again, or use your private address book."
+                if(!hasPermission()) revoke()
+                else error = "Device contacts are unavailable. Try again, or use your private address book."
             } finally {
-                if (current == generation) busy = false
+                if (current == generation) { busy = false;cancellation=null;job=null }
             }
         }
     }

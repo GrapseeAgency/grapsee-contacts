@@ -59,13 +59,17 @@ import CoreImage.CIFilterBuiltins
       return false
     }
   }
+  func pruneExpired() {
+    let retained = trash.filter { $0.daysLeft > 0 }
+    if retained.count != trash.count { _ = save(people, trash: retained) }
+  }
   func remove(_ person: Person) -> Bool {
-    guard people.contains(where: { $0.id == person.id }) else { return false }
-    return save(people.filter { $0.id != person.id }, trash: trash + [DeletedPerson(person: person, deletedAt: Date())])
+    guard let current = people.first(where: { $0.id == person.id }) else { return false }
+    return save(people.filter { $0.id != person.id }, trash: trash + [DeletedPerson(person: current, deletedAt: Date())])
   }
   func restore(_ ids: Set<UUID>) -> Bool {
     let entries = trash.filter { ids.contains($0.id) && $0.daysLeft > 0 }
-    guard !entries.isEmpty, Set(people.map(\.id)).isDisjoint(with: entries.map(\.id)) else { return false }
+    guard !entries.isEmpty, Set(entries.map(\.id)) == ids, Set(people.map(\.id)).isDisjoint(with: entries.map(\.id)) else { message = "Selected records expired or changed. Refresh Recently Deleted."; return false }
     return save(people + entries.map(\.person), trash: trash.filter { !entries.map(\.id).contains($0.id) })
   }
   func merge(_ ids: Set<UUID>) {
@@ -74,10 +78,10 @@ import CoreImage.CIFilterBuiltins
       message = "The records contain conflicting fields or have changed. Review them separately."; return
     }
     let removed = rows.filter { $0.id != merged.id }
-    _ = save(people.filter { !ids.contains($0.id) } + [merged], trash: trash + removed.map { DeletedPerson(person: $0, deletedAt: Date()) })
+    _ = save(people.filter { !ids.contains($0.id) } + [merged], trash: trash + removed.map { DeletedPerson(person: $0, deletedAt: Date(), mergedInto: merged.id) })
   }
   func appendCopies(_ rows: [Person]) -> Bool {
-    guard rows.allSatisfy(\.valid), !rows.isEmpty else { return false }
+    guard rows.allSatisfy(\.valid), !rows.isEmpty, rows.count <= PortableContacts.maxRows else { return false }
     let copies = rows.map { value -> Person in var c = value; c.id = UUID(); return c }
     return save(people + copies)
   }
@@ -116,6 +120,9 @@ private struct DevicePerson: Identifiable {
   private var optedIn = UserDefaults.standard.bool(forKey: "contacts.deviceReadOptIn")
   private var generation = 0
   private var foreground = false
+  private var consentGeneration = 0
+  @Published private(set) var requesting = false
+  var hasOptIn: Bool { optedIn }
 
   private static func canRead() -> Bool {
     let value = CNContactStore.authorizationStatus(for: .contacts)
@@ -125,14 +132,19 @@ private struct DevicePerson: Identifiable {
   }
 
   func connect() {
+    guard !requesting else { return }
+    consentGeneration += 1
+    let request = consentGeneration
     if Self.canRead() {
       optedIn = true
       UserDefaults.standard.set(true, forKey: "contacts.deviceReadOptIn")
       refresh()
     } else if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined {
+      requesting = true
       CNContactStore().requestAccess(for: .contacts) { [weak self] _, _ in
         Task { @MainActor in
-          guard let self else { return }
+          guard let self, self.consentGeneration == request else { return }
+          self.requesting = false
           if Self.canRead() {
             self.optedIn = true
             UserDefaults.standard.set(true, forKey: "contacts.deviceReadOptIn")
@@ -148,6 +160,8 @@ private struct DevicePerson: Identifiable {
 
   func disconnect() {
     generation += 1
+    consentGeneration += 1
+    requesting = false
     optedIn = false
     UserDefaults.standard.removeObject(forKey: "contacts.deviceReadOptIn")
     people = []
@@ -156,7 +170,7 @@ private struct DevicePerson: Identifiable {
   }
 
   func activate() { foreground = true; refresh() }
-  func suspend() { foreground = false; generation += 1; people = [] }
+  func suspend() { foreground = false; generation += 1; people = []; connected = false }
 
   func refresh() {
     guard foreground else { return }
@@ -192,6 +206,9 @@ private struct DevicePerson: Identifiable {
     }
   }
 
+  func permits(_ id: String) -> Bool {
+    foreground && optedIn && Self.canRead() && people.contains(where: { $0.id == id })
+  }
   private nonisolated static func readContacts() throws -> [DevicePerson] {
     let store = CNContactStore()
     let keys: [CNKeyDescriptor] = [
@@ -266,7 +283,7 @@ private struct HomePalette {
 }
 
 private enum HomeFilter: Hashable {
-  case all, favorites, group(String), unlabeled
+  case all, favorites, group(String), deviceGroup(String), unlabeled
 }
 
 private enum HomePanel: String, Identifiable {
@@ -275,6 +292,7 @@ private enum HomePanel: String, Identifiable {
   var id: String { rawValue }
 }
 
+private enum ContactSource: String, CaseIterable { case all = "All sources", local = "Grapsee local", device = "Device read-only" }
 private enum DirectoryPage: String { case home, search, favorites, groups, manage, duplicates, backup, deleted, card }
 private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phone", email = "Email", company = "Company", notes = "Notes", favorites = "Favorites" }
 @MainActor struct PeopleView: View {
@@ -286,6 +304,12 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @StateObject private var device = DeviceBook()
   @State private var query = ""
   @State private var page: DirectoryPage = .home
+  @State private var source: ContactSource = .all
+  @State private var selectedMergeRows: [Person] = []
+  @State private var pendingEraseIDs: Set<UUID> = []
+  @State private var importDisclosure = ""
+  @State private var backupToDelete: UUID?
+  @State private var confirmBackupDelete = false
   @State private var scope: SearchScope = .all
   @State private var recentSearches: [String] = []
   @State private var ignored: Set<String> = []
@@ -318,14 +342,19 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private var all: [HomeContact] {
     book.people.map { HomeContact(local: $0, device: nil) } + device.people.map { HomeContact(local: nil, device: $0) }
   }
-  private var groups: [String] { Array(Set(book.labels + book.people.flatMap { $0.labels ?? [] } + device.people.flatMap(\.labels))).sorted() }
+  private var groups: [String] { Array(Set(book.labels + book.people.flatMap { $0.labels ?? [] })).sorted() }
+  private var deviceGroups: [String] { Array(Set(device.people.flatMap(\.labels))).sorted() }
+  private var sourced: [HomeContact] {
+    all.filter { source == .all || (source == .local && $0.local != nil) || (source == .device && $0.device != nil) }
+  }
   private var favorites: [HomeContact] { all.filter(\.favorite).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
   private func filtered(_ value: HomeFilter) -> [HomeContact] {
-    all.filter { row in
+    sourced.filter { row in
       switch value {
       case .all: return true
       case .favorites: return row.favorite
-      case .group(let name): return row.labels.contains(name)
+      case .group(let name): return row.local != nil && row.labels.contains(name)
+      case .deviceGroup(let name): return row.device != nil && row.labels.contains(name)
       case .unlabeled: return row.labels.isEmpty && (row.local != nil || row.device?.labelsKnown == true)
       }
     }
@@ -336,7 +365,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     return filtered(filter).filter { row in
       if let person = row.local { return localMatches.contains(person.id) }
       let fields = [row.name, row.organization] + (row.device?.numbers ?? []) + (row.device?.emails ?? [])
-      return q.isEmpty || fields.contains { $0.folded.contains(q) }
+      return Directory.matches(fields + row.labels, phoneNumbers: row.device?.numbers ?? [], query: q)
     }.sorted { lhs, rhs in
       let comparison = lhs.name.localizedStandardCompare(rhs.name)
       if comparison == .orderedSame { return lhs.id < rhs.id }
@@ -387,10 +416,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       }
     }
     .tint(palette.blue)
-    .task { if scenePhase == .active { device.activate() } }
+    .task { if scenePhase == .active { device.activate(); book.pruneExpired(); cleanMetadata() } }
+    .onChange(of: book.people) { _ in cleanMetadata() }
+    .onChange(of: book.trash) { _ in checkedTrash = checkedTrash.intersection(book.trash.map(\.id)) }
     .onChange(of: scenePhase) { value in
       deviceSelection = nil
-      if value == .active { device.activate() } else { device.suspend() }
+      if value == .active { device.activate(); book.pruneExpired() }
+      else { device.suspend(); recentSearches = []; query = ""; searchFocused = false }
     }
     .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange)) { _ in
       guard scenePhase == .active else { return }
@@ -398,7 +430,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       device.refresh()
     }
     .sheet(item: $panel) { item in panelView(item) }
-    .sheet(item: $deviceSelection) { row in DeviceDetails(row: row, palette: palette) }
+    .sheet(item: $deviceSelection) { row in DeviceDetails(row: row, palette: palette, canAct: { device.permits(row.id) }) }
     .fileImporter(isPresented: $importer, allowedContentTypes: [.vCard, .json]) { result in
       do {
         let url = try result.get()
@@ -406,10 +438,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 5_000_000 else { throw BookError.invalid }
         let data = try Data(contentsOf: url)
+        guard data.count <= PortableContacts.maxBytes else { throw BookError.invalid }
         if url.pathExtension.lowercased() == "vcf" {
           pendingImport = try ContactTransfer.importVCards(data)
+          importDisclosure = "vCard copies name, organization, numbers and addresses only. Other vCard properties and labels are not copied."
         } else {
-          pendingImport = try JSONDecoder().decode([Person].self, from: data)
+          pendingImport = try PortableContacts.decodeJSON(data)
+          importDisclosure = "All supported Grapsee contact fields are copied with new local identifiers."
         }
         guard !pendingImport.isEmpty, pendingImport.count <= 5000, pendingImport.allSatisfy(\.valid) else { throw BookError.invalid }
         confirmImport = true
@@ -422,17 +457,30 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     .alert("Import local copies?", isPresented: $confirmImport) {
       Button("Cancel", role: .cancel) { pendingImport = [] }
       Button("Import") { if !book.appendCopies(pendingImport) { book.message = "No contacts imported." }; pendingImport = [] }
-    } message: { Text("Add \(pendingImport.count) new local records. Existing contacts will not be replaced.") }
+    } message: { Text("Add \(pendingImport.count) new local records. Existing contacts will not be replaced. " + importDisclosure) }
     .alert("Merge local contacts?", isPresented: $confirmMerge) {
-      Button("Cancel", role: .cancel) { pendingMerge = [] }
-      Button("Merge") { if canMerge(book.people.filter { pendingMerge.contains($0.id) }) { book.merge(pendingMerge) } else { book.message = "These records require separate review." }; pendingMerge = [] }
-    } message: { Text("Compatible fields are preserved; redundant original records remain recoverable in Recently Deleted.") }
-    .alert("Permanently delete selected contacts?", isPresented: $confirmErase) {
-      Button("Cancel", role: .cancel) {}
-      Button("Delete", role: .destructive) {
-        if book.save(book.people, trash: book.trash.filter { !checkedTrash.contains($0.id) }) { checkedTrash = [] }
+      Button("Cancel", role: .cancel) { pendingMerge = []; selectedMergeRows = [] }
+      Button("Merge") {
+        let now = book.people.filter { pendingMerge.contains($0.id) }
+        if Set(now) == Set(selectedMergeRows) && canMerge(now) { book.merge(pendingMerge) }
+        else { book.message = "These records changed or require separate review." }
+        pendingMerge = []; selectedMergeRows = []
       }
-    } message: { Text("These entries cannot be restored from Recently Deleted.") }
+    } message: { Text("Compatible fields are preserved. Removed source records can be restored separately from Recently Deleted; restoring does not undo the merged record.") }
+    .alert("Permanently delete selected contacts?", isPresented: $confirmErase) {
+      Button("Cancel", role: .cancel) { pendingEraseIDs = [] }
+      Button("Delete", role: .destructive) {
+        if book.save(book.people, trash: book.trash.filter { !pendingEraseIDs.contains($0.id) }) { checkedTrash = [] }
+        pendingEraseIDs = []
+      }
+    } message: { Text("These entries cannot be restored from Recently Deleted. Previously saved snapshots or exported files may still contain copies.") }
+    .alert("Remove local backup?", isPresented: $confirmBackupDelete) {
+      Button("Cancel", role: .cancel) { backupToDelete = nil }
+      Button("Remove", role: .destructive) {
+        if let id = backupToDelete { _ = book.save(book.people, backups: book.backups.filter { $0.id != id }) }
+        backupToDelete = nil
+      }
+    } message: { Text("Only the selected local snapshot will be removed.") }
     .alert("Create local label", isPresented: $newLabel) {
       TextField("Label name", text: $groupName)
       Button("Cancel", role: .cancel) {}
@@ -440,7 +488,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         let name = groupName.cleaned
         if !name.isEmpty, name.utf16.count <= 80, !groups.contains(name) {
           _ = book.save(book.people, labels: book.labels + [name])
-        }
+        } else { book.message = "Enter a new label name of up to 80 characters." }
       }
     }
     .sheet(item: $draft) { route in
@@ -552,9 +600,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private var chipStrip: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 7) {
+        Menu {
+          ForEach(ContactSource.allCases, id: \.self) { item in Button(item.rawValue) { source = item; filter = .all } }
+        } label: { Label(source.rawValue, systemImage: "line.3.horizontal.decrease").font(.caption).padding(8).background(palette.card, in: Capsule()) }
         chip("All", .all)
         chip("Favorites", .favorites)
         ForEach(groups, id: \.self) { label in chip(label, .group(label)) }
+        ForEach(deviceGroups, id: \.self) { label in chip(label + " · Device", .deviceGroup(label)) }
         chip("Unlabeled", .unlabeled)
       }.padding(.horizontal, 15)
     }
@@ -631,7 +683,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private func caption(_ label: String) -> some View { Text(label).font(.caption.weight(.medium)).foregroundStyle(palette.subtle) }
   private func iconButton(_ system: String, _ label: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      Image(systemName: system).font(.system(size: 19, weight: .regular)).frame(minWidth: 40, minHeight: 44)
+      Image(systemName: system).font(.system(size: 19, weight: .regular)).frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(label)
   }
@@ -646,7 +698,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private func select(_ row: HomeContact) {
     if page == .search { rememberSearch() }
     if let person = row.local { path.append(person.id) }
-    else if let contact = row.device { deviceSelection = contact }
+    else if let contact = row.device, device.permits(contact.id) { deviceSelection = contact }
   }
   private func open(_ scheme: String, number: String) {
     guard let url = URL(string: scheme + ":" + number) else { return }
@@ -656,7 +708,8 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     let suffix = row.local.flatMap { suffixes[$0.id] }
     let caption = row.local.map(Directory.listCaption) ?? ([row.phone, row.organization, row.labels.joined(separator: " · ")].filter { !$0.isEmpty }.joined(separator: " · "))
     let spokenSuffix = suffix.map { "Phone ends in " + $0.map { String($0) }.joined(separator: " ") }
-    let spoken = ([row.name, caption] + (spokenSuffix.map { [$0] } ?? [])).joined(separator: ", ")
+    let sourceLabel = row.local != nil ? "Grapsee local" : "Device · read-only"
+    let spoken = ([row.name, caption, sourceLabel] + (spokenSuffix.map { [$0] } ?? [])).joined(separator: ", ")
     return HStack(spacing: 6) {
       Button { select(row) } label: {
         HStack(alignment: .center, spacing: 11) {
@@ -667,17 +720,18 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
             Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
             if !caption.isEmpty { Text(caption).font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true) }
             if let suffix { Text("Phone ends in " + suffix).font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true) }
+            Text(sourceLabel).font(.caption2).foregroundStyle(palette.subtle)
           }
           Spacer(minLength: 0)
         }.padding(.vertical, 7).contentShape(Rectangle())
       }.buttonStyle(.plain)
-        .accessibilityLabel(spoken).accessibilityIdentifier("person-" + row.name)
+        .accessibilityLabel(spoken).accessibilityValue(row.id).accessibilityIdentifier("person-" + row.name)
       if let number = row.number {
         iconButton("phone", "Call " + row.name) {
-          if ((row.local?.numbers.count ?? row.device?.numbers.count) ?? 0) > 1 { select(row) } else { open("tel", number: number) }
+          if row.device != nil || (row.local?.numbers.count ?? 0) > 1 { select(row) } else { open("tel", number: number) }
         }
         iconButton("bubble.left", "Message " + row.name) {
-          if ((row.local?.numbers.count ?? row.device?.numbers.count) ?? 0) > 1 { select(row) } else { open("sms", number: number) }
+          if row.device != nil || (row.local?.numbers.count ?? 0) > 1 { select(row) } else { open("sms", number: number) }
         }
       }
     }.padding(.leading, 15).padding(.trailing, textSize.isAccessibilitySize ? 15 : 28)
@@ -705,7 +759,15 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
 
   private func navigate(_ target: DirectoryPage) {
     path = []; page = target; filter = .all; query = ""; scope = .all
+    if target == .home || target == .groups { source = .all }
     searchFocused = false
+  }
+  private func cleanMetadata() {
+    let active = Set(book.people.map { $0.id.uuidString })
+    if !personalCard.isEmpty && !active.contains(personalCard) { personalCard = "" }
+    let eligible = Set(book.people.filter(\.favorite).map { "local:" + $0.id.uuidString })
+    var seen = Set<String>()
+    pinStorage = pinStorage.split(separator: ",").map(String.init).filter { eligible.contains($0) && seen.insert($0).inserted }.prefix(6).joined(separator: ",")
   }
   private func rememberSearch() {
     let value = query.cleaned
@@ -756,7 +818,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   }
   private var scopedRows: [HomeContact] {
     let q = query.cleaned.folded
-    return all.filter { row in
+    return sourced.filter { row in
       if scope == .favorites && !row.favorite { return false }
       let fields: [String]
       switch scope {
@@ -764,16 +826,17 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       case .email: fields = row.local?.addresses ?? row.device?.emails ?? []
       case .company: fields = [row.organization]
       case .notes: fields = [row.local?.note ?? ""]
-      case .all, .favorites: fields = [row.name, row.organization, row.local?.note ?? ""] + row.labels + (row.local?.numbers ?? row.device?.numbers ?? []) + (row.local?.addresses ?? row.device?.emails ?? [])
+      case .all, .favorites: fields = [row.name, row.organization] + row.labels + (row.local?.numbers ?? row.device?.numbers ?? []) + (row.local?.addresses ?? row.device?.emails ?? [])
       }
-      if q.isEmpty { return true }
-      if fields.contains(where: { $0.folded.contains(q) }) { return true }
-      if let local = row.local, scope == .all || scope == .favorites {
-        return !Directory.visible([local], query).isEmpty
-      }
-      return false
-    }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+      let phones = (scope == .phone || scope == .all || scope == .favorites) ? (row.local?.numbers ?? row.device?.numbers ?? []) : []
+      return Directory.matches(fields, phoneNumbers: phones, query: q)
+    }.sorted {
+      let comparison = $0.name.localizedStandardCompare($1.name)
+      if comparison == .orderedSame { return $0.id < $1.id }
+      return descending ? comparison == .orderedDescending : comparison == .orderedAscending
+    }
   }
+
   private var searchPage: some View {
     VStack(spacing: 8) {
       HStack(spacing: 4) {
@@ -858,7 +921,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
             }
           }
           let list = favorites.filter { row in
-            let matches = query.cleaned.isEmpty || row.name.folded.contains(query.cleaned.folded)
+            let matches = row.local.map { !Directory.visible([$0], query).isEmpty } ?? false
             switch filter {
             case .favorites: return matches && pinned.contains(where: { $0.id == row.id })
             case .group(let name): return matches && row.labels.contains(name)
@@ -878,6 +941,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     }
   }
   private func togglePin(_ row: HomeContact) {
+    guard row.local != nil, row.favorite else { return }
     var keys = pinned.map(\.id)
     if keys.contains(row.id) { keys.removeAll { $0 == row.id } }
     else if keys.count < 6 { keys.append(row.id) }
@@ -894,7 +958,11 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         VStack(alignment: .leading, spacing: 12) {
           TextField("Search labels", text: $groupQuery).padding(11).background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
           ScrollView(.horizontal, showsIndicators: false) {
-            HStack { Text("All sources").font(.subheadline.weight(.medium)).padding(8).background(palette.selected, in: Capsule()); Text("Local (\(book.people.count))").font(.subheadline).padding(8); Text("Device (\(device.people.count))").font(.subheadline).padding(8) }
+            HStack {
+              pill("All sources", selected: source == .all) { source = .all }
+              pill("Local (\(book.people.count))", selected: source == .local) { source = .local }
+              pill("Device (\(device.people.count))", selected: source == .device) { source = .device }
+            }
           }
           sectionTitle("FEATURED GROUPS")
           LazyVGrid(columns: [GridItem(.adaptive(minimum: 140))], spacing: 10) {
@@ -908,13 +976,20 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
               }
             }
           }
-          let list = groups.filter { groupQuery.isEmpty || $0.folded.contains(groupQuery.folded) }
-          sectionTitle("ALL LABELS & LISTS (\(list.count))")
+          let list = source == .device ? [] : groups.filter { groupQuery.isEmpty || $0.folded.contains(groupQuery.folded) }
+          let deviceList = source == .local ? [] : deviceGroups.filter { groupQuery.isEmpty || $0.folded.contains(groupQuery.folded) }
+          sectionTitle("LOCAL LABELS & LISTS (\(list.count))")
           sheetCard {
             ForEach(list, id: \.self) { name in
               lineRow("tag", name, "\(filtered(.group(name)).count) members") { navigate(.home); filter = .group(name) }
             }
             lineRow("tag", "Unlabeled Contacts", "\(filtered(.unlabeled).count) contacts") { navigate(.home); filter = .unlabeled }
+          }
+          if !deviceList.isEmpty {
+            sectionTitle("DEVICE GROUPS · READ ONLY")
+            sheetCard { ForEach(deviceList, id: \.self) { name in
+              lineRow("tag", name, "\(device.people.filter { $0.labels.contains(name) }.count) device members") { navigate(.home); source = .device; filter = .deviceGroup(name) }
+            } }
           }
           sectionTitle("ACTIONS")
           sheetCard {
@@ -929,7 +1004,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     Group {
       if let myCard {
         DetailView(person: myCard, myCard: true, edit: { draft = DraftRoute(person: myCard, isNew: false) },
-          deleted: { navigate(.home) }, footer: AnyView(EmptyView()), back: { navigate(.home) })
+          deleted: { navigate(.home) }, footer: AnyView(EmptyView()), back: { navigate(.home) }, chooseCard: { panel = .profile })
       } else {
         pageHeader("My Card") { iconButton("pencil", "Choose My Card") { panel = .profile } }
         sheetCard { lineRow("person.crop.circle", "Set up My Card", "Choose your own local contact") { panel = .profile } }.padding(15)
@@ -954,7 +1029,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   }
   private func canMerge(_ group: [Person]) -> Bool {
     let pins = Set(pinStorage.split(separator: ",").map(String.init))
-    return LocalMaintenance.merge(group) != nil && !group.contains { pins.contains($0.id.uuidString) || $0.id.uuidString == personalCard }
+    return LocalMaintenance.merge(group) != nil && !group.contains { pins.contains("local:" + $0.id.uuidString) || $0.id.uuidString == personalCard }
   }
   private var duplicatesPage: some View {
     let candidates = LocalMaintenance.duplicateGroups(book.people).filter { !ignored.contains($0[0].id.uuidString) }
@@ -975,7 +1050,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
               HStack {
                 Text("Duplicate group \(entry.offset + 1) · Same name").font(.headline)
                 Spacer()
-                Button("Merge") { pendingMerge = Set(group.map(\.id)); confirmMerge = true }
+                Button("Merge") { pendingMerge = Set(group.map(\.id)); selectedMergeRows = group; confirmMerge = true }
                   .buttonStyle(.borderedProminent).disabled(!canMerge(group))
               }.padding(10)
               ForEach(group) { person in
@@ -1002,13 +1077,14 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     do {
       if format == .vCard { output = ContactExport(data: Data(ContactTransfer.vCard(book.people).utf8)) }
       else if format == .commaSeparatedText { output = ContactExport(data: Data(ContactTransfer.csv(book.people).utf8)) }
-      else { output = ContactExport(data: try JSONEncoder().encode(book.people)) }
+      else { output = ContactExport(data: try PortableContacts.encodeJSON(book.people)) }
+      guard output.data.count <= PortableContacts.maxBytes else { throw BookError.invalid }
       outputType = format; outputName = "grapsee-contacts"; exporter = true
     } catch { book.message = "Could not prepare export." }
   }
   private var backupPage: some View {
     VStack(spacing: 0) {
-      pageHeader("Import, Export & Backup") { iconButton("info.circle", "Backup information") { book.message = "Local backups are stored on this device. Export only shares files you explicitly save." } }
+      pageHeader("Import, Export & Backup") { iconButton("info.circle", "Backup information") { book.message = "Local backups stay in this app and may be lost if it is removed. Export an independent JSON file to preserve records outside the app. Exported files are not encrypted by Grapsee." } }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           sectionTitle("CLOUD BACKUP & SYNC")
@@ -1026,21 +1102,21 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           }
           sectionTitle("EXPORT CONTACTS")
           sheetCard {
-            lineRow("square.and.arrow.up", "Export to .vcf (vCard)", "Export \(book.people.count) local contacts") { export(.vCard) }
-            lineRow("doc.text", "Export to CSV Spreadsheet", "Export local contacts as a readable table") { export(.commaSeparatedText) }
-            lineRow("square.and.arrow.up", "Share All Contacts", "Save a local JSON file; no shared link") { export(.json) }
+            lineRow("square.and.arrow.up", "Export to .vcf (vCard)", "Contact card fields only; notes, favorites and labels omitted") { export(.vCard) }
+            lineRow("doc.text", "Export to CSV Spreadsheet", "Readable table; JSON is the restorable record format") { export(.commaSeparatedText) }
+            lineRow("square.and.arrow.up", "Share All Contacts", "Save a portable JSON file with all local contact fields; no shared link") { export(.json) }
             lineRow("simcard", "Export to SIM Card", "Not exposed to this iPhone app")
           }
           sectionTitle("LOCAL BACKUP HISTORY")
           sheetCard {
-            lineRow("doc.badge.plus", "Create Local Backup", "Save a protected snapshot on this device") {
+            lineRow("doc.badge.plus", "Create Local Backup", "Save a protected in-app snapshot; not an external backup") {
               if book.backups.count >= 12 { book.message = "Twelve local backups are retained. Export a file instead."; return }
               _ = book.save(book.people, backups: [LocalBackup(date: Date(), contacts: book.people)] + book.backups)
             }
             ForEach(book.backups) { snapshot in
               lineRow("doc.badge.clock", snapshot.date.formatted(date: .abbreviated, time: .shortened), "\(snapshot.contacts.count) contacts · Restore as copies") {
-                pendingImport = snapshot.contacts; confirmImport = true
-              }
+                pendingImport = snapshot.contacts; importDisclosure = "Restores as new local copies; existing records and profile/pin selections remain unchanged."; confirmImport = true
+              }.contextMenu { Button("Remove backup", role: .destructive) { backupToDelete = snapshot.id; confirmBackupDelete = true } }
             }
           }
         }.padding(15)
@@ -1052,7 +1128,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     let ids = Set(entries.map(\.id))
     return VStack(spacing: 0) {
       pageHeader("Recently Deleted") {
-        Button("Empty Trash") { checkedTrash = ids; confirmErase = true }.foregroundStyle(.red).disabled(ids.isEmpty)
+        Button("Empty Trash") { pendingEraseIDs = ids; confirmErase = true }.foregroundStyle(.red).disabled(ids.isEmpty)
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
@@ -1081,6 +1157,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
                 avatar(HomeContact(local: entry.person, device: nil), size: 36)
                 VStack(alignment: .leading, spacing: 4) {
                   Text(entry.person.name).font(.headline)
+                  if entry.mergedInto != nil { Text("Merge source · restoring does not undo merge").font(.caption2).foregroundStyle(palette.subtle) }
                   Text("\(entry.daysLeft) days left").font(.caption).padding(4).background(palette.card, in: Capsule())
                 }
                 Spacer()
@@ -1091,7 +1168,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           }
           sheetCard {
             lineRow("arrow.uturn.backward", "Bulk Restore Selected", "Return selected local records") { if book.restore(checkedTrash) { checkedTrash = [] } }
-            lineRow("trash", "Permanently Delete Selected", "Erase selected items immediately") { if !checkedTrash.isEmpty { confirmErase = true } }
+            lineRow("trash", "Permanently Delete Selected", "Erase selected items immediately") { if !checkedTrash.isEmpty { pendingEraseIDs = checkedTrash.intersection(ids); confirmErase = !pendingEraseIDs.isEmpty } }
           }
         }.padding(15)
       }
@@ -1109,7 +1186,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         VStack(alignment: .leading, spacing: 12) {
           if item == .pickFavorite {
             ForEach(Directory.visible(book.people, "")) { person in
-              Button(person.favorite ? "Remove " + person.name : "Add " + person.name) {
+              Button((person.favorite ? "Remove " : "Add ") + person.name + " · " + Directory.listCaption(person) + " · " + String(person.id.uuidString.prefix(6))) {
                 var next = person; next.favorite.toggle()
                 if let rows = try? Directory.put(book.people, next) { _ = book.save(rows) }
               }
@@ -1118,7 +1195,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
             Text(selectedGroup).font(.headline)
             ForEach(Directory.visible(book.people, "")) { person in
               let assigned = (person.labels ?? []).contains(selectedGroup)
-              Button((assigned ? "Remove " : "Add ") + person.name) {
+              Button((assigned ? "Remove " : "Add ") + person.name + " · " + Directory.listCaption(person) + " · " + String(person.id.uuidString.prefix(6))) {
                 var next = person
                 let old = next.labels ?? []
                 next.labels = assigned ? old.filter { $0 != selectedGroup } : old + [selectedGroup]
@@ -1128,13 +1205,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           } else if item == .labels {
             ForEach(groups, id: \.self) { group in Button(group) { selectedGroup = group; panel = .labelMembers } }
           } else if item == .profile {
-            Text("Choose which Grapsee contact represents you.").foregroundStyle(palette.subtle)
+            Text("Choose which Grapsee local contact represents you. This is not your system contact card.").foregroundStyle(palette.subtle)
             if let myCard {
               Button("Remove My Card selection") { personalCard = "" }.foregroundStyle(palette.blue)
               Text(myCard.name).font(.headline)
             }
             ForEach(Directory.visible(book.people, "")) { person in
-              Button(person.name) { personalCard = person.id.uuidString; panel = nil }.foregroundStyle(palette.blue)
+              Button(person.name + " · " + Directory.listCaption(person) + " · " + String(person.id.uuidString.prefix(6))) { personalCard = person.id.uuidString; panel = nil }.foregroundStyle(palette.blue)
             }
             if book.people.isEmpty {
               Button("Create a local contact") { panel = nil; draft = DraftRoute(person: Person(), isNew: true) }
@@ -1147,8 +1224,9 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
             Button("Unlabeled") { filter = .unlabeled; panel = nil }.foregroundStyle(palette.blue)
           } else if item == .filters {
             Button(descending ? "Sort A to Z" : "Sort Z to A") { descending.toggle(); panel = nil }
-            Button("Show all contacts") { filter = .all; panel = nil }
-            Button("Show favorites") { filter = .favorites; panel = nil }
+            Button("Show all contacts") { filter = .all; scope = .all; panel = nil }
+            Button("Show favorites") { if page == .search { scope = .favorites } else { filter = .favorites }; panel = nil }
+            ForEach(ContactSource.allCases, id: \.self) { item in Button(item.rawValue) { source = item; filter = .all; panel = nil } }
           } else {
             Button("My Card") { panel = nil; navigate(.card) }
             Button("Groups & Labels") { panel = nil; navigate(.groups) }
@@ -1156,9 +1234,9 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
             Button("Recently Deleted") { panel = nil; navigate(.deleted) }
             Text(device.status).font(.subheadline).foregroundStyle(palette.subtle)
             Text("Grapsee contacts are stored separately. Connecting device contacts shows shared entries read-only; no entries are copied, merged, edited or synced.").foregroundStyle(palette.subtle)
-            if device.connected {
-              Button("Refresh device contacts") { device.refresh() }
-              Button("Disconnect device contacts") { device.disconnect() }
+            if device.connected { Button("Refresh device contacts") { device.refresh() } }
+            if device.hasOptIn || device.requesting {
+              Button("Disconnect device contacts") { deviceSelection = nil; device.disconnect(); source = .all; filter = .all }
             } else { Button("Connect device contacts") { device.connect() } }
             if let url = URL(string: UIApplication.openSettingsURLString) {
               Button("iPhone permission settings") { openURL(url) }
@@ -1175,6 +1253,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
 private struct DeviceDetails: View {
   let row: DevicePerson
   let palette: HomePalette
+  let canAct: () -> Bool
   @Environment(\.dismiss) var dismiss
   @Environment(\.openURL) var openURL
   var body: some View {
@@ -1191,12 +1270,18 @@ private struct DeviceDetails: View {
           ForEach(Array(row.numbers.enumerated()), id: \.offset) { item in
             Text(item.element).textSelection(.enabled)
             if let number = Person(phone: item.element).dialDigits {
-              Button("Open phone app") { if let url = URL(string: "tel:" + number) { openURL(url) } }
-              Button("Compose message") { if let url = URL(string: "sms:" + number) { openURL(url) } }
+              Button("Open phone app") { if canAct(), let url = URL(string: "tel:" + number) { openURL(url) } else { dismiss() } }
+              Button("Compose message") { if canAct(), let url = URL(string: "sms:" + number) { openURL(url) } else { dismiss() } }
             }
           }
           ForEach(Array(row.emails.enumerated()), id: \.offset) { item in
             Text(item.element).textSelection(.enabled)
+            if let email = Person(email: item.element).mailAddress {
+              Button("Compose email") {
+                var c = URLComponents(); c.scheme = "mailto"; c.path = email
+                if canAct(), let url = c.url { openURL(url) } else { dismiss() }
+              }
+            }
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
@@ -1244,11 +1329,12 @@ private enum ContactTransfer {
   }
   static func csv(_ people: [Person]) -> String {
     func cell(_ value: String) -> String {
-      let unsafe = value.first.map { "=+-@\t\r".contains($0) } ?? false
-      return "\"" + (unsafe ? "'" + value : value).replacingOccurrences(of: "\"", with: "\"\"") + "\""
+      let unsafe = value.drop(while: { $0.isWhitespace }).first.map { "=+-@".contains($0) } ?? false
+      let control = value.first.map { $0 == "\t" || $0 == "\r" || $0 == "\n" } ?? false
+      return "\"" + ((unsafe || control) ? "'" + value : value).replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
-    return (["Name,Organization,Phone,Email,Notes,Labels"] + people.map { person in
-      [person.name, person.organization, person.numbers.joined(separator: " | "), person.addresses.joined(separator: " | "), person.note, (person.labels ?? []).joined(separator: " | ")].map(cell).joined(separator: ",")
+    return (["Name,Organization,Phone,Email,Notes,Labels,Favorite"] + people.map { person in
+      [person.name, person.organization, person.numbers.joined(separator: " | "), person.addresses.joined(separator: " | "), person.note, (person.labels ?? []).joined(separator: " | "), person.favorite ? "Yes" : "No"].map(cell).joined(separator: ",")
     }).joined(separator: "\r\n")
   }
   static func importVCards(_ data: Data) throws -> [Person] {
@@ -1275,8 +1361,14 @@ struct DetailView: View {
   let deleted: () -> Void
   var footer: AnyView = AnyView(EmptyView())
   var back: (() -> Void)? = nil
+  var chooseCard: (() -> Void)? = nil
   @State private var confirm = false
   @State private var shareQR = false
+  @State private var shareFields = false
+  @State private var shareOrganization = false
+  @State private var sharedNumbers: Set<String> = []
+  @State private var sharedEmails: Set<String> = []
+  @State private var exportCard = false
   @State private var chooseCall = false
   @State private var chooseMessage = false
   @State private var chooseEmail = false
@@ -1310,9 +1402,20 @@ struct DetailView: View {
       }.frame(maxWidth: .infinity)
     }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.5)
   }
+  private var chosenCard: Person {
+    let phones = person.numbers.filter { sharedNumbers.contains($0) }
+    let emails = person.addresses.filter { sharedEmails.contains($0) }
+    var card = Person(name: person.name, organization: shareOrganization ? person.organization : "",
+                      phone: phones.first ?? "", email: emails.first ?? "")
+    card.alternatePhones = Array(phones.dropFirst()); card.alternateEmails = Array(emails.dropFirst())
+    return card
+  }
+  private func startSharing() {
+    shareQR = false; shareOrganization = false; sharedNumbers = []; sharedEmails = []; shareFields = true
+  }
   private var qrImage: UIImage? {
     let filter = CIFilter.qrCodeGenerator()
-    filter.message = Data(ContactTransfer.vCard([person]).utf8)
+    filter.message = Data(ContactTransfer.vCard([chosenCard]).utf8)
     guard let output = filter.outputImage else { return nil }
     let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
     guard let cg = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
@@ -1330,7 +1433,7 @@ struct DetailView: View {
             if let next = try? Directory.put(book.people, c) { _ = book.save(next) }
           }.accessibilityIdentifier("toggle-favorite")
         } else {
-          icon("person.text.rectangle", "Show QR") { shareQR = true }
+          icon("person.text.rectangle", "Share card") { startSharing() }
         }
         icon("pencil", "Edit", action: edit).accessibilityIdentifier("edit-person")
         icon("ellipsis", "More contact actions") { showTools = true }
@@ -1351,19 +1454,15 @@ struct DetailView: View {
           }
           HStack(alignment: .top, spacing: 4) {
             if myCard {
-              actionTile("qrcode", "Share QR", primary: true) { shareQR = true }
-              ShareLink(item: ContactTransfer.vCard([person])) {
-                VStack(spacing: 5) { Image(systemName: "wave.3.right").font(.title3).frame(width: 35,height: 35).background(palette.selected,in: Circle()).foregroundStyle(palette.blue); Text("Send Card").font(.caption) }
-              }.frame(maxWidth: .infinity)
+              actionTile("qrcode", "Share QR", primary: true) { startSharing() }
+              actionTile("wave.3.right", "Send Card") { startSharing() }
               actionTile("pencil", "Edit Card", action: edit)
-              ShareLink(item: ContactTransfer.vCard([person])) {
-                VStack(spacing: 5) { Image(systemName: "square.and.arrow.down").font(.title3).frame(width: 35,height: 35).background(palette.selected,in: Circle()).foregroundStyle(palette.blue); Text("Export vCard").font(.caption) }
-              }.frame(maxWidth: .infinity)
+              actionTile("square.and.arrow.down", "Export vCard") { startSharing() }
             } else {
-              actionTile("phone.fill", "Call", primary: true, enabled: !person.numbers.isEmpty) { chooseCall = true }
-              actionTile("bubble.left", "Message", enabled: !person.numbers.isEmpty) { chooseMessage = true }
+              actionTile("phone.fill", "Call", primary: true, enabled: !person.callableNumbers.isEmpty) { chooseCall = true }
+              actionTile("bubble.left", "Message", enabled: !person.callableNumbers.isEmpty) { chooseMessage = true }
               actionTile("video", "Video", enabled: false) {}
-              actionTile("envelope", "Email", enabled: !person.addresses.isEmpty) { chooseEmail = true }
+              actionTile("envelope", "Email", enabled: !person.usableEmails.isEmpty) { chooseEmail = true }
             }
           }.padding(10).background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
             .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
@@ -1392,9 +1491,9 @@ struct DetailView: View {
               dataRow("globe", "Website & Social", "Not added")
               dataRow("location", "Office Location", "Not added")
               title("MY QR CODE PREVIEW")
-              Button { shareQR = true } label: {
+              Button { startSharing() } label: {
                 HStack {
-                  if let image = qrImage { Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(width: 48,height: 48) }
+                  Image(systemName: "qrcode").font(.largeTitle).frame(width: 48,height: 48)
                   VStack(alignment: .leading) { Text("Scan to exchange contact").font(.headline); Text("Show full QR code").font(.caption).foregroundStyle(palette.blue) }
                   Spacer()
                 }.padding(12)
@@ -1410,7 +1509,7 @@ struct DetailView: View {
           }.background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
             .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
           HStack {
-            ShareLink(item: ContactTransfer.vCard([person])) { Text("Share Contact") }.buttonStyle(.bordered)
+            Button("Share Contact") { startSharing() }.buttonStyle(.bordered)
             Button("Block & Report Spam") { book.message = "Blocking and spam reporting are managed by supported phone services." }.buttonStyle(.bordered)
           }
           Button("Delete contact", role: .destructive) { confirm = true }.accessibilityIdentifier("delete-person").padding(.bottom, 12)
@@ -1419,26 +1518,48 @@ struct DetailView: View {
       footer
     }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.ink)
       .confirmationDialog("Choose a number", isPresented: $chooseCall, titleVisibility: .visible) {
-        ForEach(person.numbers, id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("tel", n) } } }
+        ForEach(Array(Set(person.callableNumbers)).sorted(), id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("tel", n) } } }
       }
       .confirmationDialog("Choose a number", isPresented: $chooseMessage, titleVisibility: .visible) {
-        ForEach(person.numbers, id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("sms", n) } } }
+        ForEach(Array(Set(person.callableNumbers)).sorted(), id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("sms", n) } } }
       }
       .confirmationDialog("Choose an email address", isPresented: $chooseEmail, titleVisibility: .visible) {
-        ForEach(person.addresses, id: \.self) { email in Button(email) { if let e = Person(email: email).mailAddress { launch("mailto", e) } } }
+        ForEach(Array(Set(person.usableEmails)).sorted(), id: \.self) { email in Button(email) { if let e = Person(email: email).mailAddress { launch("mailto", e) } } }
       }
       .confirmationDialog("Contact actions", isPresented: $showTools, titleVisibility: .visible) {
         Button("Edit", action: edit)
+        if let chooseCard { Button("Choose a different My Card", action: chooseCard) }
         Button("Delete contact", role: .destructive) { confirm = true }
       }
-      .sheet(isPresented: $shareQR) {
-        VStack(spacing: 16) {
-          Text("My contact card").font(.title2.bold())
-          Text("Only display this code when you want to share your contact details.").font(.subheadline)
-          if let image = qrImage { Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 260,maxHeight: 260) }
-          else { Text("This contact card is too large for a QR code.") }
-          Button("Close") { shareQR = false }
+      .sheet(isPresented: $shareFields, onDismiss: {
+        shareQR = false; shareOrganization = false; sharedNumbers = []; sharedEmails = []
+      }) {
+        VStack(spacing: 12) {
+          Text("Choose contact details to share").font(.title2.bold())
+          Text("Name is included. Choose only the fields you want to share. Notes and labels are excluded.").font(.subheadline)
+          ScrollView {
+            VStack(alignment: .leading) {
+              Text(person.name).font(.headline)
+              if !person.organization.isEmpty { Toggle(person.organization, isOn: $shareOrganization) }
+              ForEach(Array(Set(person.numbers)).sorted(), id: \.self) { value in
+                Toggle(value, isOn: Binding(get: { sharedNumbers.contains(value) }, set: { enabled in if enabled { sharedNumbers.insert(value) } else { sharedNumbers.remove(value) }; shareQR = false }))
+              }
+              ForEach(Array(Set(person.addresses)).sorted(), id: \.self) { value in
+                Toggle(value, isOn: Binding(get: { sharedEmails.contains(value) }, set: { enabled in if enabled { sharedEmails.insert(value) } else { sharedEmails.remove(value) }; shareQR = false }))
+              }
+              if shareQR {
+                if let image = qrImage { Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 260,maxHeight: 260) }
+                else { Text("Selected fields are too large for QR.") }
+              }
+              Button(shareQR ? "Hide QR" : "Show selected QR") { shareQR.toggle() }
+              ShareLink(item: ContactTransfer.vCard([chosenCard])) { Text("Share selected card as text") }
+              Button("Save selected vCard file") { exportCard = true }
+            }
+          }
+          Button("Close") { shareFields = false }
         }.padding(20)
+          .onChange(of: shareOrganization) { _ in shareQR = false }
+          .fileExporter(isPresented: $exportCard, document: ContactExport(data: Data(ContactTransfer.vCard([chosenCard]).utf8)), contentType: .vCard, defaultFilename: "grapsee-contact") { _ in }
       }
       .alert("Delete this contact?", isPresented: $confirm) {
         Button("Keep contact", role: .cancel) {}
@@ -1483,11 +1604,19 @@ struct EditView: View {
         }
         Section("Additional contact information") {
           ForEach((draft.alternatePhones ?? []).indices, id: \.self) { index in
-            TextField("Additional phone", text: Binding(get: { draft.alternatePhones?[index] ?? "" }, set: { draft.alternatePhones?[index] = $0 }))
+            HStack {
+              TextField("Additional phone", text: Binding(get: { draft.alternatePhones?[index] ?? "" }, set: { if draft.alternatePhones?.indices.contains(index) == true { draft.alternatePhones?[index] = $0 } })).keyboardType(.phonePad)
+              Button(role: .destructive) { draft.alternatePhones?.remove(at: index) } label: { Image(systemName: "minus.circle").accessibilityLabel("Remove additional phone") }
+            }
           }
+          Button("Add phone number") { draft.alternatePhones = (draft.alternatePhones ?? []) + [""] }.disabled((draft.alternatePhones ?? []).count >= 50)
           ForEach((draft.alternateEmails ?? []).indices, id: \.self) { index in
-            TextField("Additional email", text: Binding(get: { draft.alternateEmails?[index] ?? "" }, set: { draft.alternateEmails?[index] = $0 }))
+            HStack {
+              TextField("Additional email", text: Binding(get: { draft.alternateEmails?[index] ?? "" }, set: { if draft.alternateEmails?.indices.contains(index) == true { draft.alternateEmails?[index] = $0 } })).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+              Button(role: .destructive) { draft.alternateEmails?.remove(at: index) } label: { Image(systemName: "minus.circle").accessibilityLabel("Remove additional email") }
+            }
           }
+          Button("Add email address") { draft.alternateEmails = (draft.alternateEmails ?? []) + [""] }.disabled((draft.alternateEmails ?? []).count >= 50)
         }
         Section("Notes") {
           TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(3...8)

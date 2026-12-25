@@ -154,4 +154,62 @@ final class DirectoryTests: XCTestCase {
     XCTAssertEqual(merged?.labels, matching.labels)
   }
 
+
+  func testSecondaryFieldsSearchScopeAndExactStorage() throws {
+    var person = Person(name: "Synthetic", organization: "Paper Lab", note: "Private note")
+    person.alternatePhones = ["+১ ২০২ ৫৫৫০১৪২", ""]
+    person.alternateEmails = ["second@example.invalid"]
+    person.labels = ["Friends"]
+    let rows = try Directory.put([], person)
+    XCTAssertEqual(rows[0].numbers, ["+১ ২০২ ৫৫৫০১৪২"])
+    XCTAssertEqual(Directory.visible(rows, "5550142"), rows)
+    XCTAssertEqual(Directory.visible(rows, "second@"), rows)
+    XCTAssertEqual(Directory.visible(rows, "friends"), rows)
+    XCTAssertTrue(Directory.visible(rows, "private note").isEmpty)
+    XCTAssertTrue(Directory.matches([rows[0].note], query: "private note"))
+    XCTAssertTrue(rows[0].callableNumbers.isEmpty)
+    XCTAssertEqual(try PortableContacts.decodeJSON(PortableContacts.encodeJSON(rows)), rows)
+  }
+  func testMergePreservesAlternatesAndRequiresSharedNormalizedIdentity() {
+    var a = Person(name: "Same", phone: "+1 (202) 555-0142", note: "A", favorite: true)
+    var b = Person(name: "Same", phone: "+12025550142", email: "second@example.invalid", note: "B")
+    a.labels = ["One"]; b.labels = ["Two"]
+    b.alternatePhones = ["12025550143"]
+    let merged = LocalMaintenance.merge([a, b])
+    XCTAssertEqual(merged?.numbers, ["+1 (202) 555-0142", "+12025550142", "12025550143"])
+    XCTAssertEqual(merged?.addresses, ["second@example.invalid"])
+    XCTAssertEqual(merged?.note, "A\nB")
+    XCTAssertEqual(merged?.labels, ["One", "Two"])
+    XCTAssertEqual(merged?.favorite, true)
+    b.organization = "B"; a.organization = "A"
+    XCTAssertNil(LocalMaintenance.merge([a,b]))
+  }
+  func testDocumentValidationAndRecoverableMergeProvenance() throws {
+    let file = temp()
+    defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+    let donor = Person(name: "Synthetic donor")
+    let retained = Person(name: "Synthetic retained")
+    let tombstone = DeletedPerson(person: donor, deletedAt: Date(timeIntervalSince1970: 1), mergedInto: retained.id)
+    let snapshot = LocalBackup(date: Date(timeIntervalSince1970: 1), contacts: [retained])
+    let document = BookFile.Document(version: 1, contacts: [retained], trash: [tombstone], backups: [snapshot], labels: ["Friends"])
+    try file.writeDocument(document)
+    XCTAssertEqual(try file.readDocument().trash?.first?.mergedInto, retained.id)
+    XCTAssertEqual(try file.readDocument().trash?.first?.daysLeft, 0)
+    let original = try Data(contentsOf: file.url)
+    var malformed = document; malformed.contacts = [retained, donor]
+    XCTAssertThrowsError(try file.writeDocument(malformed))
+    XCTAssertEqual(try Data(contentsOf: file.url), original)
+    malformed = document; malformed.backups = [snapshot, snapshot]
+    XCTAssertThrowsError(try file.writeDocument(malformed))
+    XCTAssertEqual(try Data(contentsOf: file.url), original)
+  }
+  func testPortableRejectsUnknownAndDuplicateRecords() throws {
+    let row = Person(name: "Synthetic")
+    XCTAssertThrowsError(try PortableContacts.encodeJSON([row,row]))
+    XCTAssertThrowsError(try PortableContacts.decodeJSON(JSONEncoder().encode([row,row])))
+    let bytes = try PortableContacts.encodeJSON([row])
+    var array = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [[String: Any]])
+    array[0]["unknownPrivateField"] = "must not disappear"
+    XCTAssertThrowsError(try PortableContacts.decodeJSON(JSONSerialization.data(withJSONObject: array)))
+  }
 }

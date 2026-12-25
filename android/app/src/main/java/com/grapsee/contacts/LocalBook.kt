@@ -17,7 +17,8 @@ class LocalBook(context: Context) {
             } catch (e: FileNotFoundException) {
                 if (!file.baseFile.exists()) return ManagedBook(emptyList()) else throw e
             }
-        val book = ManagementDocument.decode(bytes.toString(Charsets.UTF_8))
+        val text = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        val book = ManagementDocument.decode(text)
         val active = LocalManagement.activeTrash(book.trash)
         val cleaned = book.copy(trash = active)
         if (active.size != book.trash.size) writeState(cleaned)
@@ -30,9 +31,14 @@ class LocalBook(context: Context) {
     }
 
     fun writeState(book: ManagedBook) {
+        val cleaned=book.copy(trash = LocalManagement.activeTrash(book.trash))
+        val encoded=ManagementDocument.encode(cleaned)
+        require(ManagementDocument.decode(encoded)==cleaned) { "Address book validation failed" }
+        val buffer = Charsets.UTF_8.newEncoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT).onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).encode(java.nio.CharBuffer.wrap(encoded))
+        val bytes = ByteArray(buffer.remaining()).also{buffer.get(it)}
         val stream = file.startWrite()
         try {
-            stream.write(ManagementDocument.encode(book.copy(trash = LocalManagement.activeTrash(book.trash))).toByteArray(Charsets.UTF_8))
+            stream.write(bytes)
             file.finishWrite(stream)
         } catch (e: Exception) {
             file.failWrite(stream)

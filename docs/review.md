@@ -35,3 +35,7 @@ Open the shared GrapseeContacts scheme in Xcode and run Product → Test on a cl
 ## Release gates
 
 Document exact Git commit, toolchain, build/test logs, physical or simulator model, OS version and each platform’s signed/unsigned status. Run screen-reader/large-text tests, large-book latency, upgrade/relaunch and system handoff checks on each platform. Confirm screenshots contain only synthetic records. An unsigned/simulator success is not a signed installable release. Do not publish a store URL before the listing exists.
+
+## Logical regression scenarios
+
+Use only invented records. Revoke device access or switch to the private source during a search/number sheet; stale rows and choices must disappear. Return from the system editor and verify the same selected identity is re-resolved rather than retaining a prior snapshot. Confirm same-name records remain distinguishable and Unicode decimal telephone handoff is normalized only at the explicit dialer boundary; the authored text must round-trip unchanged. Check multiple phone/mail fields, group counts, My Card, and favorite/pin reconciliation after delete/restore. Merge only compatible private records with shared valid contact details; restoring a donor is not an undo of the survivor. Try a rejected malformed or unsupported import, a private JSON export, a missing/corrupted backup, and a selected-field card QR preview followed by Cancel. Confirm Trash expiry/restore and permanent deletion without deleting actual device records. Local snapshots do not survive uninstall.

@@ -62,7 +62,7 @@ class DirectoryTest {
         val reopened = ContactDocument.decode(ContactDocument.encode(saved))
         assertEquals(raw, reopened.single().phone)
         assertEquals(reopened, Directory.visible(reopened, "2025550142"))
-        assertNull(reopened.single().dialDigits())
+        assertEquals("+12025550142",reopened.single().dialDigits())
         assertEquals("+12025550142", one.dialDigits())
     }
 
@@ -74,7 +74,7 @@ class DirectoryTest {
         val rows = listOf(first, second, ordinary)
         assertEquals("Paper Lab", Directory.listCaption(first))
         assertEquals(mapOf(first.id to "0142", second.id to "0143"), Directory.listPhoneSuffixes(rows))
-        assertNull(first.copy(phone = second.phone).dialDigits())
+        assertEquals("+12025550143",first.copy(phone = second.phone).dialDigits())
     }
 
     @Test
@@ -138,15 +138,25 @@ class DirectoryTest {
     fun safeHandoffs() {
         assertEquals("+12025550142", one.dialDigits())
         assertEquals(one.email, one.mailAddress())
-        for (s in listOf("*123#", "123;456", "12", "tel:123", "123+456")) assertNull(
+        for (s in listOf("*123#", "123;456", "12", "tel:123", "123+456", "+1 (202 5550142", "2025550142 (77)", "202-555-(0142)", "+০১২৩৪৫৬", "123\u202e456", "₁₂₃₄")) assertNull(
             one.copy(phone = s).dialDigits()
         )
         for (s in
             listOf(
                 "foo@example.invalid?subject=x",
                 "two addresses",
-                "a@example.invalid\nBcc:x@y.test",
+                "a@example.invalid\nBcc:x@y.test", "a..b@example.invalid", ".a@example.invalid", "a@-example.invalid",
             )) assertNull(one.copy(email = s).mailAddress())
+    }
+
+    @Test
+    fun secondaryFieldsSearchAndAuthoredTextSurvive() {
+        val original=one.copy(secondaryPhone="  +১ (২০২) ৫৫৫-০১৪৩  ",secondaryEmail="alt@example.invalid",title="Designer",department="Studio",address="  Office  ",note="  authored note  ")
+        val saved=Directory.put(emptyList(),original).single()
+        assertEquals(original.secondaryPhone,saved.secondaryPhone)
+        assertEquals(original.note,saved.note)
+        assertEquals(original.address,saved.address)
+        for(q in listOf("2025550143","alt@example.invalid","Designer","Studio","Office"))assertEquals(listOf(saved),Directory.visible(listOf(saved),q))
     }
 
     @Test
