@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Hosted Actions checks out this exact SHA. Local debug builds are distinctly labeled.
+val debugRevision = providers.environmentVariable("GITHUB_SHA").orNull
+    ?.takeIf { it.matches(Regex("[0-9a-f]{40}")) }?.take(7)
+
 android {
     namespace = "com.grapsee.contacts"
     compileSdk = 35
@@ -14,6 +18,11 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 1
         versionName = "0.1.0"
+    }
+    buildTypes {
+        getByName("debug") {
+            versionNameSuffix = if (debugRevision != null) "-$debugRevision-debug" else "-local-debug"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

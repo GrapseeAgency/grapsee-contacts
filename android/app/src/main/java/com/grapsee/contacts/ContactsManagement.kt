@@ -12,7 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,22 +58,37 @@ private fun makeBackup(ctx:Context,rows:List<Contact>){
 }
 private data class MgExport(val mime:String,val name:String,val bytes:ByteArray)
 
+/** Page-local review state, retained by the app only for this running session.
+ * No selected contact IDs, duplicate keys or review state enter an Android Bundle. */
+internal class ManagementPageState {
+    val scroll=LazyListState()
+    val comparisonScroll=LazyListState()
+    var comparisonUnavailable by mutableStateOf(false)
+    var comparison by mutableStateOf<String?>(null)
+    var ignored by mutableStateOf(setOf<String>())
+    var selected by mutableStateOf(setOf<String>())
+    val comparisonOpen get()=comparison!=null||comparisonUnavailable
+    fun closeComparison(){comparison=null;comparisonUnavailable=false}
+    fun clearReview(){closeComparison();ignored=emptySet();selected=emptySet()}
+    fun retainCurrent(groupKeys:Set<String>,trashIds:Set<String>){
+        ignored=ignored.intersect(groupKeys);selected=selected.intersect(trashIds)
+        if(comparison?.let{it !in groupKeys}==true){comparison=null;comparisonUnavailable=true}
+    }
+}
+
 @Composable
-internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:(String)->Unit,edit:(Contact)->Unit,metadata:PeopleMetadata,onSubpageChanged:(Boolean)->Unit={}){
+internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:(String)->Unit,edit:(Contact)->Unit,metadata:PeopleMetadata,onSubpageChanged:(Boolean)->Unit={},pageState:ManagementPageState?=null){
     val p=homeColors();val context=LocalContext.current;val scope=rememberCoroutineScope()
     var confirmation by remember(page){mutableStateOf<MgConfirmation?>(null)}
     var info by remember(page){mutableStateOf<String?>(null)}
-    var comparison by remember(page){mutableStateOf<String?>(null)}
-    val scroll=rememberLazyListState()
-    SideEffect{onSubpageChanged(comparison!=null)}
-    BackHandler(enabled=comparison!=null){comparison=null}
-    var managementMenu by remember{mutableStateOf(false)}
-    var ignored by remember{mutableStateOf(setOf<String>())}
-    var selected by remember{mutableStateOf(setOf<String>())}
+    val fallback=remember(page){ManagementPageState()}
+    val review=pageState?:fallback
+    SideEffect{onSubpageChanged(review.comparisonOpen)}
     var backups by remember{mutableStateOf<List<MgBackup>>(emptyList())}
     var fileBusy by remember{mutableStateOf(false)}
     var exporting by remember{mutableStateOf<MgExport?>(null)}
     val busy=vm.loading||fileBusy
+    BackHandler(enabled=review.comparisonOpen||busy){if(!busy)review.closeComparison()}
     val refreshBackups:()->Unit={scope.launch{backups=withContext(Dispatchers.IO){loadBackups(context)}};Unit}
     LaunchedEffect(page){if(page=="import")backups=withContext(Dispatchers.IO){loadBackups(context)}}
     fun previewImport(incoming:List<Contact>){
@@ -129,31 +145,36 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
         val count=groups.sumOf { it.rows.size-1 }
         if(count==0)return
         confirmation=MgConfirmation("Merge ${groups.size} duplicate groups?","Only matching contacts without conflicting fields, labels, pinned slots or My Card assignments will merge. ${count} removed donor records can be restored separately from Recently Deleted for 30 days. Restoring a donor does not undo the merged contact.","Merge"){
-            try{require(groups.all(::mergeable));vm.commitManaged(LocalManagement.merge(ManagedBook(vm.rows,vm.trash),groups)){comparison=null;info="Duplicates merged."}}
+            try{require(groups.all(::mergeable));vm.commitManaged(LocalManagement.merge(ManagedBook(vm.rows,vm.trash),groups)){review.closeComparison();info="Duplicates merged."}}
             catch(_:Exception){info="These contacts changed or contain conflicting fields. Review them again."}
         }
     }
     fun restore(ids:Set<String>){
         if(ids.isEmpty())return
         confirmation=MgConfirmation("Restore ${ids.size} contacts?","Restore separate records to your private address book. Existing active contacts are not overwritten. Restoring a previously merged donor does not undo the merge.","Restore"){
-            vm.commitManaged(LocalManagement.restore(ManagedBook(vm.rows,vm.trash),ids)){selected=emptySet()}
+            vm.commitManaged(LocalManagement.restore(ManagedBook(vm.rows,vm.trash),ids)){review.selected=emptySet()}
         }
     }
     fun purge(ids:Set<String>){
         if(ids.isEmpty())return
         confirmation=MgConfirmation("Permanently delete ${ids.size} contacts?","These records will be removed from Recently Deleted and cannot be restored in the app. Previously created backups and exported files are not affected.","Delete permanently"){
             val actual=vm.trash.map{it.contact.id}.toSet().intersect(ids)
-            vm.commitManaged(LocalManagement.purge(ManagedBook(vm.rows,vm.trash),actual)){metadata.forgetPrivateIds(actual);vm.device.clearLocalCardIf(actual);selected=emptySet()}
+            vm.commitManaged(LocalManagement.purge(ManagedBook(vm.rows,vm.trash),actual)){metadata.forgetPrivateIds(actual);vm.device.clearLocalCardIf(actual);review.selected=emptySet()}
         }
     }
-    val groups=remember(vm.rows,ignored){LocalManagement.scan(vm.rows).filterNot{it.key in ignored}}
+    val scanned=remember(vm.rows){LocalManagement.scan(vm.rows)}
+    val groups=scanned.filterNot{it.key in review.ignored}
     val eligible=groups.filter(::mergeable)
     val currentTrash=LocalManagement.activeTrash(vm.trash).sortedByDescending{it.deletedAt}
-    val actualIds=currentTrash.mapTo(mutableSetOf()){it.contact.id};val chosen=selected.intersect(actualIds)
+    val actualIds=currentTrash.mapTo(mutableSetOf()){it.contact.id};val chosen=review.selected.intersect(actualIds)
+    LaunchedEffect(scanned,actualIds,vm.readable){
+        if(vm.readable)review.retainCurrent(scanned.mapTo(mutableSetOf()){it.key},actualIds)
+        else review.clearReview()
+    }
     val title=when(page){"duplicates"->"Merge & Fix Duplicates";"import"->"Import, Export & Backup";else->"Recently Deleted"}
-    val compared=comparison?.let{key->groups.firstOrNull{it.key==key}}
-    if(comparison!=null){
-        PeopleToolPage("Compare duplicate contacts","Private Grapsee contacts",p,{comparison=null},"duplicate-comparison-page"){
+    val compared=review.comparison?.let{key->groups.firstOrNull{it.key==key}}
+    if(review.comparisonOpen){
+        PeopleToolPage("Compare duplicate contacts","Private Grapsee contacts",p,{if(!busy)review.closeComparison()},"duplicate-comparison-page",scrollState=review.comparisonScroll,backEnabled=!busy){
             if(compared==null)item{MgCard(p){Text("These records are no longer a matching duplicate group. Return to the scan to review the current address book.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)}}
             else{
                 item{MgCard(p,p.pill){Column(Modifier.padding(14.dp)){
@@ -195,22 +216,22 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                         if(can){Spacer(Modifier.height(10.dp));Button(enabled=!busy,onClick={merge(listOf(compared))},modifier=Modifier.fillMaxWidth()){Text("Merge contacts")}}
                     }
                 }}
-                item{TextButton(onClick={comparison=null},modifier=Modifier.fillMaxWidth()){Text("Return to duplicate groups",color=p.cobalt)}}
+                item{TextButton(enabled=!busy,onClick={review.closeComparison()},modifier=Modifier.fillMaxWidth()){Text("Return to duplicate groups",color=p.cobalt)}}
             }
         }
-    }else Column(Modifier.fillMaxSize().background(p.canvas)) {
+    }else Column(Modifier.fillMaxSize().background(p.canvas).testTag("management-$page-page")) {
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
-            IconTap("back","Back",p.ink,action=back)
+            IconTap("back","Back",p.ink,enabled=!busy,action=back)
             Text(title,Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
             when(page){
-                "duplicates"->IconTap("refresh","Rescan duplicates",p.ink){ignored=emptySet()}
+                "duplicates"->IconTap("refresh","Rescan duplicates",p.ink,enabled=!busy){review.ignored=emptySet()}
                 "import"->IconTap("info","Backup information",p.ink){info="Local snapshots contain active private contacts only; they do not survive uninstall or clearing app data and do not include labels, pinned slots, My Card or Trash. Export JSON to a separately chosen file for a durable copy. Grapsee cloud sync, SIM access and secure-link sharing are unavailable."}
                 else->TextButton(enabled=!busy&&actualIds.isNotEmpty(),onClick={purge(actualIds)}){Text("Empty Trash",color=if(actualIds.isEmpty())p.muted else Color(0xffb83536),fontWeight=FontWeight.Medium,fontSize=13.sp)}
             }
-            IconTap("more","More management options",p.ink){managementMenu=true}
+            IconTap("more","More management options",p.ink,enabled=!busy){navigate("manage")}
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth(),color=p.cobalt)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f),state=scroll,contentPadding=PaddingValues(start=15.dp,end=15.dp,top=12.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        LazyColumn(Modifier.fillMaxWidth().weight(1f),state=review.scroll,contentPadding=PaddingValues(start=15.dp,end=15.dp,top=12.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             when(page){
                 "duplicates"->{
                     item{
@@ -241,8 +262,8 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                             g.rows.forEach{c->MgPerson(c,p)}
                             MgDivider(p)
                             Row(Modifier.fillMaxWidth().padding(4.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                                TextButton(onClick={comparison=g.key}){Text("View detail comparison",fontSize=11.sp,color=p.ink)}
-                                TextButton(onClick={ignored=ignored+g.key}){Text("Ignore",fontSize=11.sp,color=p.ink)}
+                                TextButton(enabled=!busy,onClick={review.comparisonUnavailable=false;review.comparison=g.key;scope.launch{review.comparisonScroll.scrollToItem(0)}}){Text("View detail comparison",fontSize=11.sp,color=p.ink)}
+                                TextButton(enabled=!busy,onClick={review.ignored=review.ignored+g.key}){Text("Ignore",fontSize=11.sp,color=p.ink)}
                             }
                         }
                     }
@@ -331,13 +352,13 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                     }}
                     item{Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Text("${currentTrash.size} items",Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
-                        Checkbox(actualIds.isNotEmpty()&&chosen==actualIds,{selected=if(it)actualIds else emptySet()},enabled=!busy&&actualIds.isNotEmpty())
+                        Checkbox(actualIds.isNotEmpty()&&chosen==actualIds,{review.selected=if(it)actualIds else emptySet()},enabled=!busy&&actualIds.isNotEmpty())
                         Text("Select all",fontSize=13.sp,color=p.ink)
                     }}
                     if(currentTrash.isEmpty())item{MgCard(p){Text("No recently deleted contacts.",Modifier.padding(16.dp),color=p.muted,fontSize=13.sp)}}
                     items(currentTrash,key={it.contact.id}){entry->MgCard(p){
                         val c=entry.contact;Row(Modifier.padding(vertical=8.dp,horizontal=4.dp),verticalAlignment=Alignment.CenterVertically){
-                            Checkbox(c.id in chosen,{selected=if(it)selected+c.id else selected-c.id},enabled=!busy)
+                            Checkbox(c.id in chosen,{review.selected=if(it)review.selected+c.id else review.selected-c.id},enabled=!busy)
                             HomeAvatar(Entry(c),p,36);Spacer(Modifier.width(9.dp))
                             Column(Modifier.weight(1f)){
                                 Text(c.name,fontSize=14.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
@@ -355,11 +376,8 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                 }
             }
             item{Text("PRIVATE GRAPSEE ADDRESS BOOK",fontSize=10.sp,color=p.muted,modifier=Modifier.padding(vertical=4.dp))}
-            item{Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("duplicates" to "Duplicates","import" to "Backup","trash" to "Trash").forEach{(key,name)->TextButton(onClick={navigate(key)},enabled=key!=page){Text(name,fontSize=12.sp)}}}}
+            item{Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("duplicates" to "Duplicates","import" to "Backup","trash" to "Trash").forEach{(key,name)->TextButton(onClick={navigate(key)},enabled=!busy&&key!=page){Text(name,fontSize=12.sp)}}}}
         }
-    }
-    if(managementMenu) TactileSheet("Fix & Manage",p,{managementMenu=false}) {
-        listOf(Triple("duplicates","merge","Merge & Fix Duplicates"),Triple("import","export","Import, Export & Backup"),Triple("trash","trash","Recently Deleted")).forEach{(key,icon,title)->SheetRow(icon,title,"Private address book",p){managementMenu=false;navigate(key)}}
     }
     confirmation?.let{c->TactileSheet(c.title,p,{confirmation=null}){
         Text(c.detail,fontSize=13.sp,color=p.muted)

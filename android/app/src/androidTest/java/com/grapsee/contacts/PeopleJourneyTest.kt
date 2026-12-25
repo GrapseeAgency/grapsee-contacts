@@ -88,6 +88,29 @@ class PeopleJourneyTest {
         removeSelected()
     }
     @Test
+    fun homeFilterFullPageAndHelpExposeActualSettings() {
+        ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("Sort and filter").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithContentDescription("Sort and filter").performClick()
+        ui.onNodeWithTag("home-filters-page").assertExists()
+        ui.onNodeWithTag("contacts-list").assertDoesNotExist()
+        ui.onNodeWithText("Sort Z–A",substring=false).performClick()
+        ui.onNodeWithText("Done",substring=false).performClick()
+        ui.onNodeWithTag("contacts-list").assertExists()
+        ui.onNodeWithContentDescription("Sort and filter").performClick()
+        ui.onNode(hasText("Sort Z–A") and hasClickAction()).assertIsSelected()
+        ui.onNodeWithText("Sort A–Z",substring=false).performClick()
+        ui.onNodeWithText("Done",substring=false).performClick()
+        ui.onNodeWithTag("contacts-avatar").performClick()
+        ui.onNodeWithContentDescription("Help & About").performClick()
+        ui.onNodeWithTag("contacts-page-help").assertExists()
+        ui.onNodeWithTag("contacts-build-version").performScrollTo().assertExists()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithTag("contacts-page-account").assertExists()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithTag("contacts-list").assertExists()
+    }
+
+    @Test
     fun managementToolsOpenFullPagesAndKeepParentState() {
         ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Search contacts").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("Search contacts").performClick()
@@ -162,6 +185,24 @@ class PeopleJourneyTest {
         ui.onNode(hasText(name) and !hasSetTextAction()).performClick()
         ui.onNodeWithText("Delete contact").performScrollTo().performClick()
         ui.onNodeWithText("Delete",substring=false).performClick()
+    }
+
+    @Test
+    fun managementOverflowOpensRealHubAndBackReturnsToPreviousSection() {
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("nav-Fix & Manage").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("nav-Fix & Manage").performClick()
+        ui.onNodeWithTag("contacts-page-manage").assertExists()
+        ui.onNodeWithText("Merge & Fix Duplicates").performClick()
+        ui.onNodeWithTag("management-duplicates-page").assertExists()
+        ui.onNodeWithContentDescription("More management options").performClick()
+        ui.onNodeWithTag("contacts-page-manage").assertExists()
+        ui.onNodeWithTag("management-duplicates-page").assertDoesNotExist()
+        ui.onNodeWithText("Import, Export & Backup").performClick()
+        ui.onNodeWithTag("management-import-page").assertExists()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithTag("contacts-page-manage").assertExists()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithTag("management-duplicates-page").assertExists()
     }
 
 }

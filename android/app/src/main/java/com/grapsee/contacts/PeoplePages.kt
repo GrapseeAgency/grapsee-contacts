@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,11 +32,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -167,7 +170,7 @@ internal fun filterPeople(entries:List<Entry>,query:String,mode:String,groups:(E
     val rank=Directory.visible(found.map{it.person},"").mapIndexed{i,c->c.id to i}.toMap()
     return found.sortedBy{rank[it.person.id]?:Int.MAX_VALUE}
 }
-@Composable private fun H(text:String,p:HomeColors,modifier:Modifier=Modifier){Text(text,modifier,color=p.muted,fontSize=12.sp,fontWeight=FontWeight.Medium)}
+@Composable private fun H(text:String,p:HomeColors,modifier:Modifier=Modifier){Text(text,modifier.semantics{heading()},color=p.muted,fontSize=11.sp,fontWeight=FontWeight.Medium)}
 @Composable private fun Card(p:HomeColors,modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit){
     Column(modifier.fillMaxWidth().shadow(2.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp)).background(p.row).border(1.dp,p.rule,RoundedCornerShape(11.dp)),content=content)
 }
@@ -244,27 +247,38 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
 /** A real nested page, with fixed navigation chrome and a lazy, unbounded body.
  * Insets are supplied by MainActivity so headers and the keyboard are not double-padded. */
 @Composable internal fun PeopleToolPage(title:String,subtitle:String,p:HomeColors,back:()->Unit,
-    tag:String,action:@Composable RowScope.()->Unit={},content:LazyListScope.()->Unit){
+    tag:String,action:(@Composable RowScope.()->Unit)?=null,scrollState:LazyListState?=null,
+    backEnabled:Boolean=true,content:LazyListScope.()->Unit){
+    val fallback=rememberLazyListState()
     Column(Modifier.fillMaxSize().background(p.canvas).testTag(tag)){
-        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-            IconTap("back","Back",p.ink,action=back)
-            Column(Modifier.weight(1f).padding(end=6.dp)){
-                Text(title,color=p.ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
-                if(subtitle.isNotBlank())Text(subtitle,color=p.muted,fontSize=12.sp)
+        // Align all tool subpages with the Calendar-derived Account & Settings
+        // navigation chrome. Keep action labels reachable at large font scales.
+        BoxWithConstraints(Modifier.fillMaxWidth()){
+            val stacked=action!=null&&(maxWidth<320.dp||LocalDensity.current.fontScale>1.35f)
+            Column(Modifier.fillMaxWidth().padding(horizontal=5.dp)){
+                Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconTap("back","Back",p.ink,enabled=backEnabled,action=back)
+                    Column(Modifier.weight(1f).padding(end=7.dp)){
+                        Text(title,Modifier.semantics{heading()},color=p.ink,fontSize=19.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold)
+                        if(subtitle.isNotBlank())Text(subtitle,color=p.muted,fontSize=12.sp,lineHeight=16.sp)
+                    }
+                    if(!stacked)action?.invoke(this)
+                }
+                if(stacked&&action!=null)Row(Modifier.fillMaxWidth().padding(start=48.dp,end=7.dp),horizontalArrangement=Arrangement.End,
+                    verticalAlignment=Alignment.CenterVertically){action.invoke(this)}
             }
-            action()
         }
-        HorizontalDivider(color=p.rule)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f),contentPadding=PaddingValues(15.dp),
-            verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+        HorizontalDivider(thickness=.7.dp,color=p.rule)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f),state=scrollState?:fallback,
+            contentPadding=PaddingValues(horizontal=12.dp,vertical=13.dp),verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
     }
 }
 @Composable private fun ToolChoice(icon:String,title:String,detail:String,p:HomeColors,selected:Boolean?=null,action:()->Unit){
-    Row(Modifier.fillMaxWidth().heightIn(min=55.dp).then(if(selected!=null)Modifier.selectable(selected,role=Role.RadioButton,onClick=action)else Modifier.clickable(onClick=action)).padding(horizontal=12.dp,vertical=9.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min=50.dp).then(if(selected!=null)Modifier.selectable(selected,role=Role.RadioButton,onClick=action)else Modifier.clickable(onClick=action)).padding(horizontal=12.dp,vertical=9.dp),
         verticalAlignment=Alignment.CenterVertically){
-        Glyph(icon,p.ink,20);Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)){Text(title,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
-            if(detail.isNotBlank())Text(detail,color=p.muted,fontSize=12.sp)}
+        Glyph(icon,p.ink,18);Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)){Text(title,color=p.ink,fontSize=13.sp,fontWeight=FontWeight.SemiBold)
+            if(detail.isNotBlank())Text(detail,color=p.muted,fontSize=11.5.sp,lineHeight=15.sp)}
         if(selected!=null){if(selected)Glyph("check",p.cobalt,19)else Spacer(Modifier.width(19.dp))}
         else Glyph("chevron",p.muted,16)
     }

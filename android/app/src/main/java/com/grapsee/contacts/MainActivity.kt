@@ -174,6 +174,7 @@ private fun Book(vm: BookModel) {
     var deletion by remember { mutableStateOf(false) }
     var pageTrail by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var toolSubpage by remember(screen){mutableStateOf(false)}
+    val managementPageStates=remember{mapOf("duplicates" to ManagementPageState(),"import" to ManagementPageState(),"trash" to ManagementPageState())}
     var numberAction by remember { mutableStateOf<PendingContactNumber?>(null) }
     val metadata=rememberPeopleMetadata()
     val p=homeColors()
@@ -199,6 +200,7 @@ private fun Book(vm: BookModel) {
             stars=false
             numberAction=null
             metadata.clearDeviceSession()
+            managementPageStates.values.forEach{it.clearReview()}
         }
         previouslyDevice=device.enabled
         if(!device.enabled && currentDevice){
@@ -207,6 +209,7 @@ private fun Book(vm: BookModel) {
     }
     LaunchedEffect(device.error,device.enabled) { if(!device.enabled)device.error?.let{vm.notice=it} }
     LaunchedEffect(vm.rows,vm.trash,vm.readable,vm.loading) {
+        if(!vm.readable)managementPageStates.values.forEach{it.clearReview()}
         if(vm.readable&&!vm.loading) {
             metadata.reconcilePrivate(vm.rows,vm.trash)
             device.reconcileLocalCard((vm.rows.map{it.id}+LocalManagement.activeTrash(vm.trash).map{it.contact.id}).toSet())
@@ -327,7 +330,7 @@ private fun Book(vm: BookModel) {
                 "search"->PeopleSearchPage(entries,p,query,{query=it},::backPage,::open,::communicate,voice,metadata,isDevice=device.enabled,onSubpageChanged={toolSubpage=it})
                 "favorites"->PeopleFavoritesPage(entries,p,device.enabled,::backPage,::open,::communicate,::add,::favorite,metadata,card,onSubpageChanged={toolSubpage=it})
                 "groups"->PeopleGroupsPage(entries,p,device.enabled,::backPage,::open,::communicate,{go("favorites")},metadata,onSubpageChanged={toolSubpage=it})
-                "duplicates","import","trash" -> ContactsManagement(vm,screen,::backPage,::go,{ c -> edit(Entry(c,localGroups=metadata.localGroups(c.id))) },metadata,onSubpageChanged={toolSubpage=it})
+                "duplicates","import","trash" -> ContactsManagement(vm,screen,::backPage,::go,{ c -> edit(Entry(c,localGroups=metadata.localGroups(c.id))) },metadata,onSubpageChanged={toolSubpage=it},pageState=managementPageStates[screen])
                 in accountRoutes -> ContactsAccountPage(screen,vm,entries,card,metadata,::go,::backPage,
                     connectDevice={if(device.hasPermission())device.connect()else sourceGrant.launch(android.Manifest.permission.READ_CONTACTS)},
                     disconnectDevice={metadata.clearDeviceSession();device.disconnect()},

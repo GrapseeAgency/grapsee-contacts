@@ -14,6 +14,14 @@ assert "RequestPermission" in main and "sourceGrant.launch(android.Manifest.perm
 assert "ContactsAccountPage(" in main and "contacts-avatar" in home and 'navigate("account")' in home
 assert "ACTION_INSERT" in home and "ACTION_DIAL" in home
 assert "Choose My Card" in account and "Contact Sources & Access" in account and "Appearance & Accessibility" in account
+assert 'ContactsHomeFilterPage(' in home and 'home-filters-page' in account and 'sheet="filter"' not in home and 'sheet = "filter"' not in home
+assert 'widthIn(max=560.dp)' in account and 'contacts-build-version' in account
+assert 'GITHUB_SHA' in (r/'android/app/build.gradle.kts').read_text()
+management=(r/'android/app/src/main/java/com/grapsee/contacts/ContactsManagement.kt').read_text()
+assert 'navigate("manage")' in management and 'managementMenu' not in management
+ios=(r/'ios/App/ContactsApp.swift').read_text()
+assert '.fullScreenCover(isPresented: $shareFields' in ios and '.sheet(isPresented: $shareFields' not in ios
+assert 'case .labelForm:' in ios and '.alert("Create local label"' not in ios and '.alert("Rename local label"' not in ios
 assert "resolver.query(" in provider and not any(f"resolver.{operation}(" in provider for operation in ["insert", "update", "delete", "applyBatch"])
 assert "createOnDeviceSpeechRecognizer" in voice and "createSpeechRecognizer(" not in voice and "RECORD_AUDIO" in voice
 assert M.find("application").get(a+"allowBackup")=="false"

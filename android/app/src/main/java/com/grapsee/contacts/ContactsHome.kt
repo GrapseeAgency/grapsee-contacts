@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.ContactsContract
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -100,6 +101,8 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
     val device = vm.device
     var label by remember(device.enabled,device.sessionGeneration) { mutableStateOf<String?>(null) }
     var sheet by remember(device.enabled,device.sessionGeneration) { mutableStateOf<String?>(null) }
+    var filterPage by remember(device.enabled,device.sessionGeneration) { mutableStateOf(false) }
+    var resetFilterScroll by remember(device.enabled,device.sessionGeneration){mutableStateOf(false)}
     var numberAction by remember(device.enabled,device.sessionGeneration) { mutableStateOf<Pair<String, Boolean>?>(null) }
     val nameSort=vm.preferences.homeDescending
     val focus = remember { FocusRequester() }
@@ -155,7 +158,20 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
     val mainItemIndices = linkedMapOf<String,Int>()
     var nextIndex = 1 // The header block is one lazy item.
     sections.forEach { (key, list) -> mainItemIndices[key] = nextIndex; nextIndex += list.size + 1 }
-    val voice = rememberOnDeviceVoice(updateQuery) { vm.notice = it }
+    val voice = rememberOnDeviceVoice(updateQuery,active=!filterPage) { vm.notice = it }
+    BackHandler(enabled=filterPage){filterPage=false}
+    LaunchedEffect(filterPage){if(!filterPage&&resetFilterScroll){lazyState.scrollToItem(0);resetFilterScroll=false}}
+    if(filterPage){
+        val filterGroups=listOf(Triple(GROUP_ALL,"All contacts",all.size),Triple(GROUP_FAVORITES,"Favorites",favorites.size))+
+            groupKeys.map{key->Triple(key,groupName(key),groupMembers(all,key,metadata::groups).size)}+
+            Triple(GROUP_UNLABELED,"Unlabeled",groupMembers(all,GROUP_UNLABELED,metadata::groups).size)
+        ContactsHomeFilterPage(nameSort,vm.preferences::sortDescending,filterGroups,
+            if(stars)GROUP_FAVORITES else label?:GROUP_ALL,{key->
+                updateStars(key==GROUP_FAVORITES);label=key.takeUnless{it==GROUP_ALL||it==GROUP_FAVORITES}
+                updateQuery("");resetFilterScroll=true
+            },{filterPage=false},{filterPage=false;navigate("groups")})
+        return
+    }
 
     Column(Modifier.fillMaxSize().background(p.canvas).safeDrawingPadding().imePadding()) {
         Box(Modifier.weight(1f)) {
@@ -196,7 +212,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                             if (query.isNotEmpty()) IconTap("close","Clear search",p.muted) { updateQuery("") }
                             IconTap("mic",if (voice.listening) "Stop voice search" else "Voice search",
                                 if (voice.listening) p.cobalt else p.muted,action=voice.startOrStop)
-                            IconTap("sliders","Sort and filter",p.muted) { sheet = "filter" }
+                            IconTap("sliders","Sort and filter",p.muted) { filterPage=true }
                         }
                         Spacer(Modifier.height(14.dp))
                         LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -366,21 +382,12 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 }
         }
     }
-    val currentSheet=sheet
-    if(currentSheet=="add"||currentSheet=="filter")TactileSheet(
-        title=if(currentSheet=="add")"Add contact"else"Sort and filter",p=p,close={sheet=null}
-    ){
-        if(currentSheet=="add"){
-            SheetRow("contacts","Add to device contacts","Opens your device’s contact editor. You choose where to save.",p) {
-                sheet=null;if(device.canUseDevice())openIntent(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE))else vm.notice="Device contacts are no longer available."
-            }
-            SheetRow("plus","Add to private Grapsee address book","Switch to your private directory and create a contact.",p) {
-                sheet=null;metadata.clearDeviceSession();device.disconnect();label=null;updateStars(false);updateQuery("");addLocal()
-            }
-        }else{
-            SheetRow("sliders",if(nameSort)"Sort A to Z"else"Sort Z to A","Change the Contacts Home sort order.",p){vm.preferences.sortDescending(!nameSort);sheet=null}
-            SheetRow("groups","Browse Groups & Labels","Open the full groups directory.",p){sheet=null;navigate("groups")}
-            SheetRow("contacts","All contacts","Clear filters.",p){label=null;updateStars(false);updateQuery("");sheet=null}
+    if(sheet=="add")TactileSheet("Add contact",p,{sheet=null}) {
+        SheetRow("contacts","Add to device contacts","Opens your device’s contact editor. You choose where to save.",p) {
+            sheet=null;if(device.canUseDevice())openIntent(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE))else vm.notice="Device contacts are no longer available."
+        }
+        SheetRow("plus","Add to private Grapsee address book","Switch to your private directory and create a contact.",p) {
+            sheet=null;metadata.clearDeviceSession();device.disconnect();label=null;updateStars(false);updateQuery("");addLocal()
         }
     }
     numberAction?.let { (id,message) ->
@@ -478,6 +485,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 "globe" -> {circle(12f,12f,10f);path{moveTo(12f,2f);cubicTo(4f,7f,4f,17f,12f,22f);cubicTo(20f,17f,20f,7f,12f,2f)};line(2f,12f,22f,12f)}
                 "pin" -> {path{moveTo(12f,22f);cubicTo(10f,20f,3f,13f,4f,8f);cubicTo(5f,0f,19f,0f,20f,8f);cubicTo(21f,13f,14f,20f,12f,22f)};circle(12f,9f,3f)}
                 "info" -> {circle(12f,12f,10f);circle(12f,7f,1f,true);line(12f,11f,12f,17f)}
+                "help" -> {circle(12f,12f,10f);path{moveTo(9f,8f);cubicTo(9f,4f,16f,4f,16f,8f);cubicTo(16f,11f,12f,11f,12f,14f)};circle(12f,17.5f,.9f,true)}
                 "restore" -> {path{moveTo(9f,4f);lineTo(3f,10f);lineTo(9f,16f);moveTo(3f,10f);lineTo(14f,10f);cubicTo(22f,10f,23f,21f,14f,21f)}}
                 "trash" -> {line(3f,6f,21f,6f);path{moveTo(6f,6f);lineTo(7f,21f);lineTo(17f,21f);lineTo(18f,6f);moveTo(9f,6f);lineTo(9f,3f);lineTo(15f,3f);lineTo(15f,6f)};line(10f,9f,10f,18f);line(14f,9f,14f,18f)}
                 "refresh" -> {path{moveTo(4f,10f);cubicTo(5f,0f,18f,1f,20f,8f);lineTo(20f,3f);moveTo(20f,8f);lineTo(15f,8f);moveTo(20f,14f);cubicTo(19f,24f,6f,23f,4f,16f);lineTo(4f,21f);moveTo(4f,16f);lineTo(9f,16f)}}

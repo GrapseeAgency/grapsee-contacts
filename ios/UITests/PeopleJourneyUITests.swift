@@ -30,6 +30,24 @@ final class PeopleJourneyUITests: XCTestCase {
     let row = app.buttons["person-" + name]
     XCTAssertTrue(row.waitForExistence(timeout: 5))
     row.tap()
+    XCTContext.runActivity(named: "Share field selection opens a full page without exporting") { _ in
+      let share = app.buttons["Share Contact"]
+      for _ in 0..<5 where !share.isHittable { app.swipeUp() }
+      XCTAssertTrue(share.isHittable)
+      share.tap()
+      XCTAssertTrue(app.staticTexts["contacts-share-title"].waitForExistence(timeout: 5))
+      XCTAssertFalse(app.buttons["edit-person"].isHittable)
+      XCTAssertEqual(app.switches["contacts-share-organization"].value as? String, "0")
+      app.switches["contacts-share-organization"].tap()
+      XCTAssertEqual(app.switches["contacts-share-organization"].value as? String, "1")
+      app.buttons["contacts-share-back"].tap()
+      XCTAssertTrue(app.buttons["edit-person"].waitForExistence(timeout: 5))
+      for _ in 0..<5 where !share.isHittable { app.swipeUp() }
+      share.tap()
+      XCTAssertTrue(app.staticTexts["contacts-share-title"].waitForExistence(timeout: 5))
+      XCTAssertEqual(app.switches["contacts-share-organization"].value as? String, "0", "The next explicit share starts with no optional fields selected")
+      app.buttons["contacts-share-back"].tap()
+    }
     let delete = app.buttons["delete-person"]
     if !delete.isHittable { app.swipeUp() }
     delete.tap()
@@ -112,17 +130,17 @@ final class PeopleJourneyUITests: XCTestCase {
     open("contacts-account-general", title: "Contacts General Settings")
     XCTAssertTrue(app.buttons["contacts-default-all"].exists)
     returnToAccount()
-    open("contacts-account-sources", title: "Manage Contacts & Sources")
+    open("contacts-account-sources", title: "Contact Sources & Access")
     XCTAssertTrue(app.buttons["contacts-sources-connect"].exists, "No permission request in the synthetic journey")
     returnToAccount()
-    open("contacts-account-appearance", title: "Appearance & Views")
+    open("contacts-account-appearance", title: "Appearance & Accessibility")
     app.buttons["contacts-theme-dark"].tap()
     XCTAssertTrue(app.buttons["contacts-theme-dark"].label.contains("Selected"))
     returnToAccount()
     back.tap()
     XCTAssertTrue(avatar.waitForExistence(timeout: 5))
     avatar.tap()
-    open("contacts-account-appearance", title: "Appearance & Views")
+    open("contacts-account-appearance", title: "Appearance & Accessibility")
     XCTAssertTrue(app.buttons["contacts-theme-dark"].label.contains("Selected"))
     app.buttons["contacts-theme-system"].tap()
     returnToAccount()
@@ -131,6 +149,46 @@ final class PeopleJourneyUITests: XCTestCase {
     returnToAccount()
     back.tap()
     XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
+    XCTContext.runActivity(named: "Create and rename a real local label through full-screen forms") { _ in
+      let groupName = "Fixture " + String(UUID().uuidString.prefix(6))
+      let renamed = groupName + " Revised"
+      app.buttons["Groups"].tap()
+      let create = app.buttons["Create label"]
+      XCTAssertTrue(create.waitForExistence(timeout: 5))
+      create.tap()
+      XCTAssertEqual(heading.label, "Create New Label")
+      XCTAssertFalse(app.alerts.firstMatch.exists)
+      let field = app.textFields["contacts-label-form-name"]
+      let save = app.buttons["contacts-label-form-save"]
+      XCTAssertTrue(field.waitForExistence(timeout: 5))
+      XCTAssertFalse(save.isEnabled)
+      field.tap(); field.typeText(groupName)
+      XCTAssertTrue(save.isEnabled)
+      save.tap()
+      let manage = app.buttons["contacts-groups-manage-labels"]
+      for _ in 0..<5 where !manage.isHittable { app.swipeUp() }
+      XCTAssertTrue(manage.isHittable)
+      manage.tap()
+      XCTAssertEqual(heading.label, "Manage Labels")
+      let created = app.buttons["contacts-label-" + groupName]
+      XCTAssertTrue(created.waitForExistence(timeout: 5))
+      created.tap()
+      app.buttons["contacts-label-rename"].tap()
+      XCTAssertEqual(heading.label, "Rename Label")
+      XCTAssertFalse(app.alerts.firstMatch.exists)
+      XCTAssertEqual(field.value as? String, groupName)
+      field.tap(); field.typeText(" Revised")
+      save.tap()
+      XCTAssertEqual(heading.label, renamed)
+      app.buttons["contacts-label-remove"].tap()
+      XCTAssertTrue(app.buttons["contacts-label-remove-cancel"].waitForExistence(timeout: 5))
+      app.buttons["contacts-label-remove-cancel"].tap()
+      XCTAssertEqual(heading.label, renamed)
+      app.buttons["contacts-label-remove"].tap()
+      app.buttons["contacts-label-remove-confirm"].tap()
+      XCTAssertEqual(heading.label, "Manage Labels")
+      XCTAssertFalse(app.buttons["contacts-label-" + renamed].exists)
+    }
     app.terminate()
   }
 
