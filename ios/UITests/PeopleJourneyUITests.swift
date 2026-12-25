@@ -29,8 +29,11 @@ final class PeopleJourneyUITests: XCTestCase {
     app.buttons["save-person"].tap()
     let favorite = app.buttons["toggle-favorite"]
     XCTAssertTrue(favorite.waitForExistence(timeout: 5))
+    let readyToFavorite = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true AND label == %@", "Add to favorites"), object: favorite)
+    XCTAssertEqual(XCTWaiter.wait(for: [readyToFavorite], timeout: 5), .completed)
     favorite.tap()
-    XCTAssertTrue(app.buttons["Remove from favorites"].exists || favorite.label.contains("Remove"))
+    let savedFavorite = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Remove from favorites"), object: favorite)
+    XCTAssertEqual(XCTWaiter.wait(for: [savedFavorite], timeout: 5), .completed, "A single tap must change the actual favorite action")
     app.buttons["edit-person"].tap()
     let org = app.textFields["contact-organization"]
     XCTAssertTrue(org.waitForExistence(timeout: 5))
@@ -53,6 +56,8 @@ final class PeopleJourneyUITests: XCTestCase {
     captureReview(app, "12-populated-home-system")
     row.tap()
     XCTAssertTrue(app.buttons["edit-person"].waitForExistence(timeout: 5))
+    let reopenedFavorite = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Remove from favorites"), object: app.buttons["toggle-favorite"])
+    XCTAssertEqual(XCTWaiter.wait(for: [reopenedFavorite], timeout: 5), .completed, "Favorite must survive edit, save, relaunch and reopening")
     captureReview(app, "13-detail-system")
     let title = app.staticTexts["Fixture Engineer"]
     for _ in 0..<4 where !title.isHittable { app.swipeUp() }

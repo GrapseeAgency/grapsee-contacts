@@ -650,11 +650,10 @@ private final class DirectoryInteractionMemory: ObservableObject {
       .foregroundStyle(palette.ink)
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: UUID.self) { id in
-        if let person = book.people.first(where: { $0.id == id }) {
-          DetailView(person: person, myCard: personalCard == person.id.uuidString,
-            edit: { draft = DraftRoute(person: person, isNew: false) }, deleted: { if path.last == id { path.removeLast() } },
-            footer: AnyView(tabBar)).toolbar(.hidden, for: .navigationBar)
-        } else { Text("This contact is no longer in your book.") }
+        LocalContactDestination(id: id, myCard: personalCard == id.uuidString,
+          edit: { draft = DraftRoute(person: $0, isNew: false) },
+          deleted: { if path.last == id { path.removeLast() } },
+          footer: AnyView(tabBar)).toolbar(.hidden, for: .navigationBar)
       }
     }
     .tint(palette.blue)
@@ -1668,7 +1667,7 @@ private final class DirectoryInteractionMemory: ObservableObject {
   private var cardPage: some View {
     Group {
       if let myCard {
-        DetailView(person: myCard, myCard: true, edit: { draft = DraftRoute(person: myCard, isNew: false) },
+        LocalContactDestination(id: myCard.id, myCard: true, edit: { draft = DraftRoute(person: $0, isNew: false) },
           deleted: { if pageTrail.isEmpty { navigate(.home) } else { returnPage() } }, footer: AnyView(EmptyView()), back: { returnPage() }, chooseCard: { openPage(.cardSelection) })
       } else {
         pageHeader("My Card") { iconButton("pencil", "Choose My Card") { openPage(.cardSelection) } }
@@ -2867,6 +2866,29 @@ private enum ContactTransfer {
     }
   }
 }
+/// A navigation destination lives longer than the closure that constructed it.
+/// Observe the book here and resolve by stable ID, never by a captured Person.
+private struct LocalContactDestination: View {
+  @EnvironmentObject private var book: AddressBook
+  let id: UUID
+  var myCard: Bool
+  let edit: (Person) -> Void
+  let deleted: () -> Void
+  var footer: AnyView
+  var back: (() -> Void)? = nil
+  var chooseCard: (() -> Void)? = nil
+
+  var body: some View {
+    if let current = book.people.first(where: { $0.id == id }) {
+      DetailView(person: current, myCard: myCard, edit: {
+        if let latest = book.people.first(where: { $0.id == id }) { edit(latest) }
+      }, deleted: deleted, footer: footer, back: back, chooseCard: chooseCard)
+    } else {
+      Text("This contact is no longer in your book.")
+    }
+  }
+}
+
 struct DetailView: View {
   @EnvironmentObject var book: AddressBook
   @Environment(\.openURL) var openURL
@@ -2893,8 +2915,12 @@ struct DetailView: View {
   @State private var showTools = false
   private var palette: HomePalette { HomePalette(dark: scheme == .dark) }
   private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) { ContactGlyph(name: name, size: 19, color: palette.ink).frame(width: 44, height: 44) }
-      .buttonStyle(ContactPressStyle()).accessibilityLabel(label)
+    Button(action: action) {
+      ContactGlyph(name: name, size: 19, color: palette.ink)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(ContactPressStyle()).accessibilityLabel(label)
   }
   private func title(_ value: String) -> some View {
     Text(value).font(.caption.weight(.medium)).foregroundStyle(palette.subtle).padding(.top, 12).padding(.horizontal, 14)
@@ -3005,8 +3031,10 @@ struct DetailView: View {
         Spacer()
         if !myCard {
           icon(person.favorite ? "star.fill" : "star", person.favorite ? "Remove from favorites" : "Add to favorites") {
-            var c = person; c.favorite.toggle()
-            if let next = try? Directory.put(book.people, c) { _ = book.save(next) }
+            // Toggle the current saved record, not a previously displayed snapshot.
+            guard var current = book.people.first(where: { $0.id == person.id }) else { return }
+            current.favorite.toggle()
+            if let next = try? Directory.put(book.people, current) { _ = book.save(next) }
           }.accessibilityIdentifier("toggle-favorite")
         } else {
           icon("person.text.rectangle", "Share card") { startSharing() }
