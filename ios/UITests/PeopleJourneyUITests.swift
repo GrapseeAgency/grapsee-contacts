@@ -3,6 +3,18 @@ import XCTest
 
 /// Run on a disposable simulator. No access to the system address book is required.
 final class PeopleJourneyUITests: XCTestCase {
+  /// Only the synthetic, disposable hosted simulator journey exports named frames.
+  private func captureReview(_ app: XCUIApplication, _ name: String) {
+#if targetEnvironment(simulator)
+    XCTContext.runActivity(named: "Capture normal launcher ContactsReview-" + name) { activity in
+      let attachment = XCTAttachment(screenshot: app.screenshot())
+      attachment.name = "ContactsReview-" + name
+      attachment.lifetime = .keepAlways
+      activity.add(attachment)
+    }
+#endif
+  }
+
   func testCreateFavoriteEditReopenAndDelete() {
     continueAfterFailure = false
     let app = XCUIApplication()
@@ -21,6 +33,8 @@ final class PeopleJourneyUITests: XCTestCase {
     XCTAssertTrue(app.buttons["Remove from favorites"].exists || favorite.label.contains("Remove"))
     app.buttons["edit-person"].tap()
     let org = app.textFields["contact-organization"]
+    XCTAssertTrue(org.waitForExistence(timeout: 5))
+    captureReview(app, "11-editor-system")
     org.tap()
     org.typeText("Example Desk")
     let job = app.textFields["contact-job-title"]
@@ -34,7 +48,12 @@ final class PeopleJourneyUITests: XCTestCase {
     app.launch()
     let row = app.buttons["person-" + name]
     XCTAssertTrue(row.waitForExistence(timeout: 5))
+    for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+    XCTAssertTrue(row.isHittable)
+    captureReview(app, "12-populated-home-system")
     row.tap()
+    XCTAssertTrue(app.buttons["edit-person"].waitForExistence(timeout: 5))
+    captureReview(app, "13-detail-system")
     let title = app.staticTexts["Fixture Engineer"]
     for _ in 0..<4 where !title.isHittable { app.swipeUp() }
     XCTAssertTrue(title.exists, "Saved job title must survive relaunch and appear in contact details")
@@ -46,6 +65,7 @@ final class PeopleJourneyUITests: XCTestCase {
       XCTAssertTrue(app.staticTexts["contacts-share-title"].waitForExistence(timeout: 5))
       XCTAssertFalse(app.buttons["edit-person"].isHittable)
       XCTAssertEqual(app.switches["contacts-share-organization"].value as? String, "0")
+      captureReview(app, "14-share-system")
       app.switches["contacts-share-organization"].tap()
       XCTAssertEqual(app.switches["contacts-share-organization"].value as? String, "1")
       app.buttons["contacts-share-back"].tap()
@@ -115,12 +135,14 @@ final class PeopleJourneyUITests: XCTestCase {
     app.launch()
     let avatar = app.buttons["account-avatar"]
     XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+    captureReview(app, "00-home-default")
     avatar.tap()
     let heading = app.staticTexts["contacts-settings-title"]
     let back = app.buttons["contacts-settings-back"]
     XCTAssertTrue(heading.waitForExistence(timeout: 5))
     XCTAssertEqual(heading.label, "Account & Settings")
     XCTAssertFalse(app.buttons["add-person"].exists, "Account must replace the Home screen")
+    captureReview(app, "01-account-default")
     func open(_ identifier: String, title: String) {
       let row = app.buttons[identifier]
       for _ in 0..<5 where !row.isHittable { app.swipeUp() }
@@ -137,16 +159,31 @@ final class PeopleJourneyUITests: XCTestCase {
     }
     open("contacts-account-general", title: "Contacts General Settings")
     XCTAssertTrue(app.buttons["contacts-default-all"].exists)
+    captureReview(app, "02-general-default")
     returnToAccount()
     open("contacts-account-sources", title: "Contact Sources & Access")
     XCTAssertTrue(app.buttons["contacts-sources-connect"].exists, "No permission request in the synthetic journey")
+    captureReview(app, "03-sources-default")
     returnToAccount()
+    open("contacts-account-appearance", title: "Appearance & Accessibility")
+    app.buttons["contacts-theme-light"].tap()
+    XCTAssertTrue(app.buttons["contacts-theme-light"].label.contains("Selected"))
+    captureReview(app, "04-appearance-light")
+    returnToAccount()
+    captureReview(app, "05-account-light")
+    back.tap()
+    XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+    captureReview(app, "06-home-light")
+    avatar.tap()
     open("contacts-account-appearance", title: "Appearance & Accessibility")
     app.buttons["contacts-theme-dark"].tap()
     XCTAssertTrue(app.buttons["contacts-theme-dark"].label.contains("Selected"))
+    captureReview(app, "07-appearance-dark")
     returnToAccount()
+    captureReview(app, "08-account-dark")
     back.tap()
     XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+    captureReview(app, "09-home-dark")
     avatar.tap()
     open("contacts-account-appearance", title: "Appearance & Accessibility")
     XCTAssertTrue(app.buttons["contacts-theme-dark"].label.contains("Selected"))
@@ -173,6 +210,8 @@ final class PeopleJourneyUITests: XCTestCase {
       field.tap(); field.typeText(groupName)
       XCTAssertTrue(save.isEnabled)
       save.tap()
+      XCTAssertTrue(create.waitForExistence(timeout: 5))
+      captureReview(app, "10-groups-system")
       let manage = app.buttons["contacts-groups-manage-labels"]
       for _ in 0..<5 where !manage.isHittable { app.swipeUp() }
       XCTAssertTrue(manage.isHittable)
@@ -433,6 +472,12 @@ final class PeopleJourneyUITests: XCTestCase {
     app.terminate()
     launch(.accessibilityExtraExtraExtraLarge)
     XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
+    app.buttons["account-avatar"].tap()
+    XCTAssertTrue(app.staticTexts["contacts-settings-title"].waitForExistence(timeout: 5))
+    XCTAssertEqual(app.staticTexts["contacts-settings-title"].label, "Account & Settings")
+    captureReview(app, "15-account-largest")
+    app.buttons["contacts-settings-back"].tap()
+    XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
     for cue in [firstCue, secondCue] {
       let row = maskedRow(cue)
       guard let largerHeight = revealListRow(cue, phase: "largest \(cue)") else { return }
@@ -452,6 +497,7 @@ final class PeopleJourneyUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         activity.add(screenshot)
       }
+      if cue == firstCue { captureReview(app, "16-home-largest") }
     }
 
     let target = maskedRow(secondCue)
@@ -460,6 +506,7 @@ final class PeopleJourneyUITests: XCTestCase {
     target.tap()
     guard reveal(app.staticTexts[secondNumber], "second contact detail") else { return }
     XCTAssertFalse(app.staticTexts[firstNumber].exists)
+    captureReview(app, "17-detail-largest")
     removeSelected(secondNumber, cancelFirst: true)
 
     let survivor = rows.firstMatch

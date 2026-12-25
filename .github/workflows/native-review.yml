@@ -71,7 +71,26 @@ jobs:
       - name: Build and test on a hosted iPhone simulator
         working-directory: ios
         run: |
-          id="$(xcrun simctl list devices available --json | python3 ../tools/native_ci.py iphone)"
+          # Fresh synthetic simulator; no system contact/account data or permission grants are introduced.
+          inventory="$RUNNER_TEMP/contacts-simulator-inventory.json"
+          xcrun simctl list devices available --json > "$inventory"
+          baseline="$(python3 ../tools/native_ci.py iphone < "$inventory")"
+          read -r device_type runtime < <(python3 - "$inventory" "$baseline" <<'PY'
+          import json, sys
+          data=json.load(open(sys.argv[1]))
+          for runtime, devices in data["devices"].items():
+              for device in devices:
+                  if device["udid"] == sys.argv[2]:
+                      print(device["deviceTypeIdentifier"], runtime)
+                      raise SystemExit(0)
+          raise SystemExit("No matching available iPhone simulator")
+          PY
+          )
+          id="$(xcrun simctl create 'Grapsee Contacts Synthetic CI' "$device_type" "$runtime")"
+          [[ "$id" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]
+          trap 'xcrun simctl shutdown "$id" >/dev/null 2>&1 || true; xcrun simctl delete "$id" >/dev/null 2>&1 || true' EXIT
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" -b
           dest="platform=iOS Simulator,id=$id"
           opts=(-project GrapseeContacts.xcodeproj -scheme GrapseeContacts -configuration Debug
                 -destination "$dest" -derivedDataPath "$RUNNER_TEMP/ContactsBuild"
@@ -82,3 +101,32 @@ jobs:
             test-without-building
           xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ContactsUI.xcresult" --format json \
             | python3 ../tools/native_ci.py xcresult
+
+      - name: Export only named synthetic simulator screenshots
+        if: always()
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/contacts-ios-visual"
+          staging="$RUNNER_TEMP/contacts-ios-attachment-staging"
+          mkdir -p "$output"
+          if ! python3 -B tools/test_visual_export.py; then
+            printf 'INCOMPLETE: screenshot exporter fixture tests failed.\n' > "$output/status.txt"
+            exit 1
+          fi
+          if [[ ! -d "$RUNNER_TEMP/ContactsUI.xcresult" ]]; then
+            printf 'INCOMPLETE: native UI result bundle unavailable.\n' > "$output/status.txt"
+            exit 1
+          fi
+          if ! xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ContactsUI.xcresult" --output-path "$staging"; then
+            printf 'INCOMPLETE: native attachment export failed.\n' > "$output/status.txt"
+            exit 1
+          fi
+          python3 -B tools/export_visual_screenshots.py "$staging" "$output" "$GITHUB_SHA"
+      - name: Upload exact-revision synthetic iPhone screenshot evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Grapsee-Contacts-iOS-visual-${{ github.sha }}
+          path: ${{ runner.temp }}/contacts-ios-visual/
+          if-no-files-found: error
+          retention-days: 3
