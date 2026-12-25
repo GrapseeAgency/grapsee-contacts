@@ -3,6 +3,8 @@ package com.grapsee.contacts
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -29,7 +32,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -236,27 +241,80 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         }
     }
 }
+/** A real nested page, with fixed navigation chrome and a lazy, unbounded body.
+ * Insets are supplied by MainActivity so headers and the keyboard are not double-padded. */
+@Composable internal fun PeopleToolPage(title:String,subtitle:String,p:HomeColors,back:()->Unit,
+    tag:String,action:@Composable RowScope.()->Unit={},content:LazyListScope.()->Unit){
+    Column(Modifier.fillMaxSize().background(p.canvas).testTag(tag)){
+        Row(Modifier.fillMaxWidth().padding(horizontal=4.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+            IconTap("back","Back",p.ink,action=back)
+            Column(Modifier.weight(1f).padding(end=6.dp)){
+                Text(title,color=p.ink,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+                if(subtitle.isNotBlank())Text(subtitle,color=p.muted,fontSize=12.sp)
+            }
+            action()
+        }
+        HorizontalDivider(color=p.rule)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f),contentPadding=PaddingValues(15.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+    }
+}
+@Composable private fun ToolChoice(icon:String,title:String,detail:String,p:HomeColors,selected:Boolean?=null,action:()->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=55.dp).then(if(selected!=null)Modifier.selectable(selected,role=Role.RadioButton,onClick=action)else Modifier.clickable(onClick=action)).padding(horizontal=12.dp,vertical=9.dp),
+        verticalAlignment=Alignment.CenterVertically){
+        Glyph(icon,p.ink,20);Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)){Text(title,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
+            if(detail.isNotBlank())Text(detail,color=p.muted,fontSize=12.sp)}
+        if(selected!=null){if(selected)Glyph("check",p.cobalt,19)else Spacer(Modifier.width(19.dp))}
+        else Glyph("chevron",p.muted,16)
+    }
+}
 @Composable internal fun PeopleSearchPage(entries:List<Entry>,p:HomeColors,query:String,onQueryChange:(String)->Unit,onBack:()->Unit,
-    open:(Entry)->Unit,communicate:(Entry,Boolean)->Unit,voice:VoiceControl,metadata:PeopleMetadata,isDevice:Boolean=entries.any{it.system!=null}){
+    open:(Entry)->Unit,communicate:(Entry,Boolean)->Unit,voice:VoiceControl,metadata:PeopleMetadata,isDevice:Boolean=entries.any{it.system!=null},onSubpageChanged:(Boolean)->Unit={}){
     var mode by remember(isDevice){mutableStateOf("All")};var reverse by remember(isDevice){mutableStateOf(false)};var filter by remember(isDevice){mutableStateOf(false)}
+    val focus=LocalFocusManager.current
+    val keyboard=LocalSoftwareKeyboardController.current
+    val scroll=rememberLazyListState()
+    var autofocus by remember(isDevice){mutableStateOf(true)}
+    fun showFilters(){if(voice.listening)voice.startOrStop();focus.clearFocus();keyboard?.hide();autofocus=false;filter=true}
+    fun exitFilters(){focus.clearFocus();keyboard?.hide();filter=false}
+    SideEffect{onSubpageChanged(filter)}
     val modes=listOf("All","Phone","Email","Company","Notes","Favorites")
     val found=filterPeople(entries,query,mode,metadata::groups).let{if(reverse)it.reversed()else it}
     val labeled=if(query.isBlank())emptyList()else found.flatMap{e->metadata.groups(e).sorted().map{it to e}}
     val cues=peopleCues(entries)
     fun select(e:Entry){metadata.rememberQuery(query);open(e)}
-    BackHandler{onBack()}
+    BackHandler{if(filter)exitFilters()else onBack()}
+    if(filter){
+        PeopleToolPage("Search filters",if(isDevice)"Device contacts · read-only"else"Private Grapsee contacts",p,::exitFilters,"search-filters-page",
+            action={TextButton(onClick=::exitFilters){Text("Done",color=p.cobalt)}}){
+            item{H("MATCH IN",p)}
+            item{Card(p){modes.forEachIndexed{i,title->
+                ToolChoice("search",title,if(mode==title)"Selected"else"Search this field",p,mode==title){mode=title}
+                if(i<modes.lastIndex)HorizontalDivider(color=p.rule)
+            }}}
+            item{H("SORT ORDER",p)}
+            item{Card(p){
+                ToolChoice("sliders","A–Z","Ascending by name",p,!reverse){reverse=false}
+                HorizontalDivider(color=p.rule)
+                ToolChoice("sliders","Z–A","Descending by name",p,reverse){reverse=true}
+            }}
+            item{Text("Search filters only change which contacts are shown. They do not edit saved contacts.",color=p.muted,fontSize=12.sp)}
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().background(p.canvas)){
         Spacer(Modifier.height(21.dp))
         Row(Modifier.padding(end=15.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             IconTap("back","Back",p.ink,action=onBack)
-            Input(query,onQueryChange,"Search contacts",p,Modifier.weight(1f),true,{metadata.rememberQuery(query)},voice,{filter=true})
+            Input(query,onQueryChange,"Search contacts",p,Modifier.weight(1f),autofocus,{metadata.rememberQuery(query)},voice,::showFilters)
         }
         Spacer(Modifier.height(15.dp))
         LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             items(modes){title->Chip(if(title=="Favorites")"★ Favorites"else title,mode==title,p){mode=title}}
         }
         Spacer(Modifier.height(7.dp));H(if(isDevice)"DEVICE CONTACTS · READ ONLY"else"PRIVATE GRAPSEE CONTACTS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp));HorizontalDivider(color=p.rule)
-        LazyColumn(Modifier.weight(1f).testTag("contact-search-results"),contentPadding=PaddingValues(top=16.dp,bottom=16.dp)){
+        LazyColumn(Modifier.weight(1f).testTag("contact-search-results"),state=scroll,contentPadding=PaddingValues(top=16.dp,bottom=16.dp)){
             item{
                 Row(Modifier.fillMaxWidth().padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
                     H("RECENT SEARCHES",p,Modifier.weight(1f));if(metadata.recent.isNotEmpty())Text("Clear",fontSize=12.sp,color=p.cobalt,modifier=Modifier.clickable{metadata.clearQueries()}.padding(5.dp))
@@ -288,16 +346,18 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             }
         }
     }
-    if(filter)TactileSheet("Search filters",p,{filter=false}){
-        modes.forEach{title->SheetRow("search",title,if(mode==title)"Selected"else"Search this field",p){mode=title;filter=false}}
-        SheetRow("sliders",if(reverse)"Sort A–Z"else"Sort Z–A","Change the name order",p){reverse=!reverse;filter=false}
-    }
 }
 @Composable internal fun PeopleFavoritesPage(entries:List<Entry>,p:HomeColors,isDevice:Boolean,onBack:()->Unit,open:(Entry)->Unit,
-    communicate:(Entry,Boolean)->Unit,add:()->Unit,favorite:(Entry,Boolean)->Unit,metadata:PeopleMetadata,myCard:Entry?=null){
+    communicate:(Entry,Boolean)->Unit,add:()->Unit,favorite:(Entry,Boolean)->Unit,metadata:PeopleMetadata,myCard:Entry?=null,onSubpageChanged:(Boolean)->Unit={}){
     var query by remember(isDevice){mutableStateOf("")};var mode by remember(isDevice){mutableStateOf(GROUP_ALL)};var reverse by remember(isDevice){mutableStateOf(false)}
-    var sheet by remember(isDevice){mutableStateOf("")};var chooser by remember(isDevice){mutableStateOf("")}
-    LaunchedEffect(isDevice,entries.isEmpty()){if(isDevice&&entries.isEmpty()){query="";chooser="";sheet="";mode=GROUP_ALL}}
+    var tool by remember(isDevice){mutableStateOf("")};var chooser by remember(isDevice){mutableStateOf("")}
+    val focus=LocalFocusManager.current
+    val keyboard=LocalSoftwareKeyboardController.current
+    val scroll=rememberLazyListState()
+    fun showTool(value:String){focus.clearFocus();keyboard?.hide();tool=value;chooser=""}
+    fun closeTool(){focus.clearFocus();keyboard?.hide();tool="";chooser=""}
+    SideEffect{onSubpageChanged(tool.isNotEmpty())}
+    LaunchedEffect(isDevice,entries.isEmpty()){if(isDevice&&entries.isEmpty()){query="";chooser="";tool="";mode=GROUP_ALL}}
     val favorites=filterPeople(entries,"","Favorites",metadata::groups)
     val favoriteIds=favorites.filter{it.phones.any{n->Contact(phone=n).dialDigits()!=null}}.mapTo(mutableSetOf()){it.person.id}
     val pinIds=reconcilePinOrder(metadata.pins(isDevice),favoriteIds)
@@ -310,21 +370,85 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
     val matching=filterPeople(favorites,query,"All",metadata::groups)
     val found=if(mode==GROUP_SPEED)pins.filter{it in matching}else groupMembers(matching,mode,metadata::groups).let{if(reverse)it.reversed()else it}
     LaunchedEffect(chips.map{it.first}){if(chips.none{it.first==mode})mode=GROUP_ALL}
-    BackHandler{onBack()}
-    LazyColumn(Modifier.fillMaxSize().background(p.canvas),contentPadding=PaddingValues(bottom=12.dp)){
+    BackHandler{if(tool.isNotEmpty())closeTool()else onBack()}
+    if(tool.isNotEmpty()){
+        key(tool){
+            val heading=when(tool){"add"->"Add favorites";"pins"->"Manage speed dial";else->"Favorite filters"}
+            PeopleToolPage(heading,if(isDevice)"Device contacts"else"Private Grapsee contacts",p,::closeTool,"favorites-"+tool+"-page",
+                action={TextButton(onClick=::closeTool){Text("Done",color=p.cobalt)}}){
+                if(tool=="filter"){
+                    item{H("SHOW FAVORITES",p)}
+                    item{Card(p){chips.forEachIndexed{i,(key,count)->
+                        ToolChoice("star","${chipTitle(key)} ($count)",if(mode==key)"Selected"else"Show contacts",p,mode==key){mode=key}
+                        if(i<chips.lastIndex)HorizontalDivider(color=p.rule)
+                    }}}
+                    item{H("SORT ORDER",p)}
+                    item{Card(p){
+                        if(mode==GROUP_SPEED)Text("Speed dial follows your pin order.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)
+                        else{
+                            ToolChoice("sliders","A–Z","Ascending by name",p,!reverse){reverse=false}
+                            HorizontalDivider(color=p.rule);ToolChoice("sliders","Z–A","Descending by name",p,reverse){reverse=true}
+                        }
+                    }}
+                }else{
+                    if(isDevice&&tool=="add")item{Card(p){Text("Device favorites are managed by the system contact editor. Choose a contact to open it there; Grapsee does not write device data.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)}}
+                    if(tool=="pins"){
+                        item{Card(p){Text(if(isDevice)"Device pins are for this session only."else"Pin and reorder up to six private favorites.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)}}
+                        item{H("PINNED SLOTS (${pins.size}/6)",p)}
+                        if(pins.isEmpty())item{Card(p){Text("No pinned contacts yet.",Modifier.padding(14.dp),color=p.muted,fontSize=13.sp)}}
+                        itemsIndexed(pins,key={_,e->"pin:"+e.person.id}){i,e->Card(p){
+                            Column(Modifier.padding(12.dp)){
+                                Row(verticalAlignment=Alignment.CenterVertically){HomeAvatar(e,p,33);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){
+                                    Text("${i+1}. ${e.person.name}",color=p.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                                    Text(chooserCaption(e,cues[e.person.id],metadata.groups(e)),color=p.muted,fontSize=12.sp)
+                                }}
+                                Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                                    TextButton(modifier=Modifier.weight(1f),enabled=i>0,onClick={val ids=pins.map{it.person.id}.toMutableList();val moved=ids.removeAt(i);ids.add(i-1,moved);metadata.setPins(isDevice,ids)}){Text("Move up")}
+                                    TextButton(modifier=Modifier.weight(1f),enabled=i<pins.lastIndex,onClick={val ids=pins.map{it.person.id}.toMutableList();val moved=ids.removeAt(i);ids.add(i+1,moved);metadata.setPins(isDevice,ids)}){Text("Move down")}
+                                }
+                                TextButton(modifier=Modifier.fillMaxWidth(),onClick={metadata.setPins(isDevice,pins.map{it.person.id}.filterNot{it==e.person.id})}){Text("Remove pin",color=p.cobalt)}
+                            }
+                        }}
+                    }
+                    item{H(if(tool=="pins")"CHOOSE A FAVORITE"else"CHOOSE CONTACTS",p)}
+                    item{Input(chooser,{chooser=it},"Find contact",p,Modifier.fillMaxWidth())}
+                    val candidates=filterPeople(if(tool=="pins")favorites.filter{it !in pins && it.phones.any{n->Contact(phone=n).dialDigits()!=null}}else entries,chooser,"All",metadata::groups)
+                    if(tool=="pins"&&pins.size>=6)item{Card(p){Text("Six speed-dial slots are filled. Remove a pin to choose another.",Modifier.padding(14.dp),color=p.muted,fontSize=13.sp)}}
+                    else if(candidates.isEmpty())item{Card(p){Text("No matching contacts.",Modifier.padding(14.dp),color=p.muted,fontSize=13.sp)}}
+                    else items(candidates,key={e->"candidate:"+e.person.id}){e->Card(p){
+                        val sub=if(tool=="pins")"Add speed dial pin"else if(e.person.favorite)"Remove from favorites"else"Add to favorites"
+                        Row(Modifier.fillMaxWidth().heightIn(min=58.dp).clickable{
+                            if(tool=="pins"){if(pins.size<6)metadata.setPins(isDevice,pins.map{it.person.id}+e.person.id)}
+                            else{favorite(e,!e.person.favorite);if(isDevice)closeTool()}
+                        }.padding(11.dp),verticalAlignment=Alignment.CenterVertically){
+                            HomeAvatar(e,p,35);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){
+                                Text(e.person.name,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                                Text(chooserCaption(e,cues[e.person.id],metadata.groups(e)),color=p.muted,fontSize=12.sp)
+                                Text(sub,color=p.cobalt,fontSize=11.sp)
+                            }
+                            Glyph(if(tool=="pins")"plus"else if(e.person.favorite)"star-fill"else"star",p.cobalt,19)
+                        }
+                    }}
+                    if(tool=="add")item{Card(p){ToolChoice("plus","Create a new contact","Add a person to your address book",p){closeTool();add()}}}
+                }
+            }
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize().background(p.canvas),state=scroll,contentPadding=PaddingValues(bottom=12.dp)){
         item{
             Spacer(Modifier.height(24.dp))
             Row(Modifier.padding(horizontal=15.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 if(myCard!=null)HomeAvatar(myCard,p,31)else Box(Modifier.size(31.dp).clip(CircleShape).background(p.pill),contentAlignment=Alignment.Center){Glyph("person",p.cobalt,22)}
                 Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)){Text("Favorites",fontSize=20.sp,fontWeight=FontWeight.SemiBold,color=p.ink);Text("${favorites.size} starred contacts • ${if(isDevice)"Device"else"Private"}",fontSize=12.sp,color=p.muted)}
-                IconTap("plus","Add favorites",p.ink){sheet="add";chooser=""};IconTap("reorder","Manage speed dial",p.ink){sheet="pins";chooser=""}
+                IconTap("plus","Add favorites",p.ink){showTool("add")};IconTap("reorder","Manage speed dial",p.ink){showTool("pins")}
             }
-            Spacer(Modifier.height(13.dp));Input(query,{query=it},"Search favorites...",p,Modifier.fillMaxWidth().padding(horizontal=15.dp),filters={sheet="filter"})
+            Spacer(Modifier.height(13.dp));Input(query,{query=it},"Search favorites...",p,Modifier.fillMaxWidth().padding(horizontal=15.dp),filters={showTool("filter")})
             Spacer(Modifier.height(15.dp))
             LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){items(chips){(key,count)->Chip("${chipTitle(key)} ($count)",mode==key,p){mode=key}}}
             Spacer(Modifier.height(17.dp));Row(Modifier.padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){H("PINNED SPEED DIAL (${pins.size})",p);Spacer(Modifier.width(5.dp));Glyph("star-fill",gold,14)}
             Spacer(Modifier.height(8.dp))
-            if(pins.isEmpty())Text("Choose up to six favorites to pin.",Modifier.fillMaxWidth().padding(horizontal=15.dp).clickable{sheet="pins";chooser=""}.padding(vertical=8.dp),color=p.cobalt,fontSize=12.sp)
+            if(pins.isEmpty())Text("Choose up to six favorites to pin.",Modifier.fillMaxWidth().padding(horizontal=15.dp).clickable{showTool("pins")}.padding(vertical=8.dp),color=p.cobalt,fontSize=12.sp)
             else LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(9.dp)){
                 itemsIndexed(pins,key={_,e->e.person.id}){i,e->
                     Column(Modifier.width(58.dp).semantics{contentDescription="Speed dial ${i+1}, "+personActionName(e,cues[e.person.id])}.clickable{if(e.phones.any{Contact(phone=it).dialDigits()!=null})communicate(e,false)else open(e)},horizontalAlignment=Alignment.CenterHorizontally){
@@ -337,40 +461,10 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         }
         Rows(found,p,metadata,star=true,identityEntries=entries,open=open,communicate=communicate)
     }
-    if(sheet.isNotEmpty())TactileSheet(when(sheet){"add"->"Add favorites";"pins"->"Manage speed dial";else->"Favorite filters"},p,{sheet=""}){
-        if(sheet=="filter"){
-            chips.forEach{(key,count)->SheetRow("star","${chipTitle(key)} ($count)",if(mode==key)"Selected"else"Show contacts",p){mode=key;sheet=""}}
-            if(mode!=GROUP_SPEED)SheetRow("sliders",if(reverse)"Sort A–Z"else"Sort Z–A","Change the name order",p){reverse=!reverse;sheet=""}
-            else Text("Speed dial follows your pin order.",fontSize=12.sp,color=p.muted)
-        }else{
-            if(isDevice&&sheet=="add")Text("Device favorites are managed in the system contact editor.",fontSize=12.sp,color=p.muted)
-            if(sheet=="pins")Text(if(isDevice)"Pin device contacts for this session only."else"Pin and reorder up to six private favorites.",fontSize=12.sp,color=p.muted)
-            if(sheet=="pins")pins.forEachIndexed{i,e->
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Column(Modifier.weight(1f)){Text("${i+1}. ${e.person.name}",fontSize=14.sp,color=p.ink)
-                        Text(chooserCaption(e,cues[e.person.id],metadata.groups(e)),fontSize=11.sp,color=p.muted)}
-                    if(i>0)TextButton(onClick={val ids=pins.map{it.person.id}.toMutableList();val moved=ids.removeAt(i);ids.add(i-1,moved);metadata.setPins(isDevice,ids)}){Text("Up",color=p.cobalt)}
-                    TextButton(onClick={metadata.setPins(isDevice,pins.map{it.person.id}.filterNot{it==e.person.id})}){Text("Remove",color=p.cobalt)}
-                }
-            }
-            OutlinedTextField(chooser,{chooser=it},label={Text("Find contact")},singleLine=true,modifier=Modifier.fillMaxWidth())
-            val candidates=filterPeople(if(sheet=="pins")favorites.filter{it !in pins && it.phones.any{n->Contact(phone=n).dialDigits()!=null}}else entries,chooser,"All",metadata::groups)
-            candidates.take(40).forEach{e->
-                val sub=if(sheet=="pins")"Add speed dial pin"else if(e.person.favorite)"Remove from favorites"else"Add to favorites"
-                if(sheet!="pins"||pins.size<6)SheetRow(if(sheet=="pins")"plus"else"star",e.person.name,listOf(chooserCaption(e,cues[e.person.id],metadata.groups(e)),if(sheet=="pins"&&pins.size>=6)"Remove a pin first"else sub).joinToString(" • "),p){
-                    if(sheet=="pins"){if(pins.size<6)metadata.setPins(isDevice,pins.map{it.person.id}+e.person.id)}
-                    else{favorite(e,!e.person.favorite);if(isDevice)sheet=""}
-                }
-            }
-            if(sheet=="pins"&&pins.size>=6)Text("Six speed-dial slots are filled. Remove a pin to choose another.",color=p.muted,fontSize=12.sp)
-            else if(candidates.size>40)Text("Search to find more contacts.",color=p.muted,fontSize=12.sp)
-            if(sheet=="add")SheetRow("plus","Create a new contact","Add a person to your address book",p){sheet="";add()}
-        }
-    }
 }
 
 @Composable internal fun PeopleGroupsPage(entries:List<Entry>,p:HomeColors,isDevice:Boolean,onBack:()->Unit,
-    open:(Entry)->Unit,communicate:(Entry,Boolean)->Unit,onOpenFavorites:()->Unit,metadata:PeopleMetadata){
+    open:(Entry)->Unit,communicate:(Entry,Boolean)->Unit,onOpenFavorites:()->Unit,metadata:PeopleMetadata,onSubpageChanged:(Boolean)->Unit={}){
     var detail by remember(isDevice){mutableStateOf<String?>(null)}
     var search by remember(isDevice){mutableStateOf(false)}
     var query by remember(isDevice){mutableStateOf("")}
@@ -381,20 +475,126 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
     var memberQuery by remember{mutableStateOf("")}
     var remove by remember{mutableStateOf(false)}
     var manage by remember(isDevice){mutableStateOf(false)}
+    var draftTitle by remember(isDevice){mutableStateOf("")}
+    var draftMembers by remember(isDevice){mutableStateOf(setOf<String>())}
+    var discard by remember(isDevice){mutableStateOf(false)}
+    var conflict by remember(isDevice){mutableStateOf(false)}
+    var manageQuery by remember(isDevice){mutableStateOf("")}
+    val focus=LocalFocusManager.current
+    val keyboard=LocalSoftwareKeyboardController.current
+    val groupsScroll=rememberLazyListState()
+    val detailScroll=rememberLazyListState()
+    SideEffect{onSubpageChanged(editing||manage)}
+    LaunchedEffect(detail){detailScroll.scrollToItem(0)}
     val featured=listOf("Family","Work","Favorites","Friends")
     val allLabels=if(isDevice)entries.filter{it.system?.groupsKnown!=false}.flatMap{metadata.groups(it)}.distinct().sorted()else metadata.labels.keys.sorted()
     val cues=peopleCues(entries)
     fun membersOf(key:String)=groupMembers(entries,key,metadata::groups)
     fun featuredKey(name:String)=if(name=="Favorites")GROUP_FAVORITES else groupLabelKey(allLabels.firstOrNull{it.equals(name,true)}?:name)
     fun displayGroup(key:String)=groupTitle(key).let{if(key.startsWith("label:")&&it in setOf("Favorites","Unlabeled Contacts"))"$it (label)"else it}
-    LaunchedEffect(isDevice,entries.isEmpty()){if(isDevice&&entries.isEmpty()){detail=null;search=false;query="";editing=false;manage=false;remove=false;memberQuery="";members=emptySet();title="";oldTitle=null}}
+    LaunchedEffect(isDevice,entries.isEmpty()){if(isDevice&&entries.isEmpty()){detail=null;search=false;query="";editing=false;manage=false;remove=false;memberQuery="";members=emptySet();title="";oldTitle=null;discard=false;conflict=false;draftMembers=emptySet();draftTitle="";manageQuery=""}}
     fun beginEdit(name:String?){
+        focus.clearFocus();keyboard?.hide()
         if(isDevice){manage=true;return}
         val realName=name?.takeIf{it in allLabels}
-        oldTitle=realName;title=name.orEmpty();members=realName?.let { metadata.labels[it] }.orEmpty();memberQuery="";editing=true
+        oldTitle=realName;title=name.orEmpty();members=realName?.let { metadata.labels[it] }.orEmpty()
+        draftTitle=title;draftMembers=members;memberQuery="";editing=true
     }
-    fun back(){if(detail!=null){detail=null;query="";search=false}else onBack()}
+    fun finishEdit(){focus.clearFocus();keyboard?.hide();editing=false;memberQuery="";members=emptySet();draftMembers=emptySet();title="";draftTitle="";oldTitle=null}
+    fun saveEdit(){
+        val old=oldTitle
+        // Metadata can be reconciled when returning from the device editor or
+        // when an expired trash item disappears. Never write a stale draft.
+        if(old!=null && metadata.labels[old]!=draftMembers){conflict=true;return}
+        if(!metadata.validLabel(title,old))return
+        val live=entries.filter{it.system==null}.mapTo(mutableSetOf()){it.person.id}
+        val retained=old?.let{metadata.labels[it]}.orEmpty().filterNot{it in live}.toSet()
+        val safeMembers=members.intersect(live)+retained
+        val saved=title.trim()
+        metadata.saveLabel(old,saved,safeMembers)
+        if(detail?.startsWith("label:")==true && (old==null||detail==groupLabelKey(old)))detail=groupLabelKey(saved)
+        finishEdit()
+    }
+    fun back(){
+        focus.clearFocus();keyboard?.hide()
+        when{
+            editing->{if(title!=draftTitle||members!=draftMembers)discard=true else finishEdit()}
+            manage->{manage=false;manageQuery=""}
+            detail!=null->{detail=null;query="";search=false}
+            else->onBack()
+        }
+    }
     BackHandler{back()}
+    if(editing){
+        val canSave=metadata.validLabel(title,oldTitle)
+        val candidates=filterPeople(entries.filter{it.system==null},memberQuery,"All",metadata::groups)
+        val liveIds=entries.filter{it.system==null}.mapTo(mutableSetOf()){it.person.id}
+        PeopleToolPage(if(oldTitle==null)"Create New Label"else"Edit label","Private Grapsee contacts",p,::back,"label-editor-page",
+            action={TextButton(enabled=canSave,onClick=::saveEdit){Text("Save label",color=if(canSave)p.cobalt else p.muted)}}){
+            item{H("LABEL DETAILS",p)}
+            item{Card(p){
+                Column(Modifier.padding(12.dp)){
+                    OutlinedTextField(title,{title=it.take(80)},label={Text("Label name")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                    if(title.isNotBlank()&&!canSave)Text("Choose a unique name that is not reserved.",color=MaterialTheme.colorScheme.error,fontSize=12.sp,modifier=Modifier.padding(top=7.dp))
+                    if(oldTitle!=null)TextButton(onClick={focus.clearFocus();remove=true}){Text("Remove label",color=MaterialTheme.colorScheme.error)}
+                }
+            }}
+            item{H("MEMBERS (${members.count{it in liveIds}} selected)",p)}
+            item{Input(memberQuery,{memberQuery=it},"Find contact",p,Modifier.fillMaxWidth())}
+            if(candidates.isEmpty())item{Card(p){Text("No matching private contacts.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)}}
+            else items(candidates,key={e->"label-member:"+e.person.id}){e->Card(p){
+                val checked=e.person.id in members
+                Row(Modifier.fillMaxWidth().heightIn(min=54.dp).toggleable(checked,role=Role.Checkbox,onValueChange={yes->
+                    members=if(yes)members+e.person.id else members-e.person.id
+                }).padding(horizontal=4.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(checked,onCheckedChange=null)
+                    HomeAvatar(e,p,32);Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)){
+                        Text(e.person.name,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.Medium)
+                        Text(chooserCaption(e,cues[e.person.id],metadata.groups(e)),color=p.muted,fontSize=12.sp)
+                    }
+                }
+            }}
+            item{Text("Saving changes only this private label. Contacts themselves remain unchanged.",color=p.muted,fontSize=12.sp)}
+        }
+        if(discard)TactileSheet("Discard label changes?",p,{discard=false}){
+            Text("Your unsaved changes will be lost. Saved labels and contacts stay unchanged.",color=p.muted,fontSize=13.sp)
+            Button(onClick={discard=false;finishEdit()},modifier=Modifier.fillMaxWidth()){Text("Discard changes")}
+        }
+        if(conflict)TactileSheet("Label changed",p,{conflict=false}){
+            Text("The saved label changed while this page was open. Reopen it before saving or removing it.",color=p.muted,fontSize=13.sp)
+            Button(onClick={conflict=false;finishEdit()},modifier=Modifier.fillMaxWidth()){Text("Return to labels")}
+        }
+        if(remove)TactileSheet("Remove label?",p,{remove=false}){
+            Text("Only the label will be removed. Contacts stay unchanged.",color=p.ink,fontSize=14.sp)
+            Button(onClick={
+                val old=oldTitle;remove=false
+                if(old!=null&&metadata.labels[old]==draftMembers){
+                    metadata.removeLabel(old)
+                    if(detail==groupLabelKey(old))detail=null
+                    finishEdit()
+                }else conflict=true
+            },modifier=Modifier.fillMaxWidth()){Text("Remove label")}
+        }
+        return
+    }
+    if(manage){
+        val filtered=allLabels.filter{peopleTextMatches(it,manageQuery)}
+        PeopleToolPage("Manage labels",if(isDevice)"Device contacts · read-only"else"Private Grapsee contacts",p,::back,"label-manager-page"){
+            if(isDevice)item{Card(p){Text("Device groups are read-only. Labels with the same display name are listed together. Switch to your private Grapsee address book in Contacts settings to edit app labels.",Modifier.padding(14.dp),fontSize=14.sp,color=p.muted)}}
+            else item{Card(p){ToolChoice("plus","New Label","Create a private contact label",p){beginEdit(null)}}}
+            item{H("LABELS (${allLabels.size})",p)}
+            item{Input(manageQuery,{manageQuery=it},"Find label",p,Modifier.fillMaxWidth())}
+            if(filtered.isEmpty())item{Card(p){Text("No matching labels.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)}}
+            else items(filtered,key={name->name}){name->Card(p){
+                ToolChoice("tag",name,"${membersOf(groupLabelKey(name)).size} members",p){
+                    if(isDevice){detail=groupLabelKey(name);query="";search=false;manage=false;manageQuery=""}
+                    else beginEdit(name)
+                }
+            }}
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().background(p.canvas)){
         Spacer(Modifier.height(24.dp))
         Row(Modifier.fillMaxWidth().padding(end=12.dp),verticalAlignment=Alignment.CenterVertically){
@@ -408,11 +608,11 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         Spacer(Modifier.height(18.dp))
         if(detail!=null){
             val list=filterPeople(membersOf(detail!!),query,"All",metadata::groups)
-            LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(bottom=16.dp)){
+            LazyColumn(Modifier.weight(1f),state=detailScroll,contentPadding=PaddingValues(bottom=16.dp)){
                 item{H("MEMBERS (${list.size})",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))}
                 Rows(list,p,metadata,identityEntries=entries,open=open,communicate=communicate)
             }
-        }else LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(bottom=16.dp)){
+        }else LazyColumn(Modifier.weight(1f),state=groupsScroll,contentPadding=PaddingValues(bottom=16.dp)){
             item {
                 LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     item{Chip(if(isDevice)"Device contacts (${entries.size})"else"Private Grapsee (${entries.size})",true,p){manage=true}}
@@ -457,29 +657,5 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                 }
             }
         }
-    }
-    if(manage)TactileSheet("Manage labels",p,{manage=false}){
-        if(isDevice)Text("Device groups are read-only. Labels with the same display name are listed together. Switch to your private Grapsee address book in Contacts settings to edit app labels.",fontSize=14.sp,color=p.muted)
-        else{
-            SheetRow("plus","New Label","Create a private contact label",p){manage=false;beginEdit(null)}
-            allLabels.forEach{name->SheetRow("tag",name,"${membersOf(groupLabelKey(name)).size} members",p){manage=false;beginEdit(name)}}
-        }
-    }
-    if(editing)TactileSheet(if(oldTitle==null)"Create New Label"else"Edit label",p,{editing=false}){
-        OutlinedTextField(title,{title=it.take(80)},label={Text("Label name")},singleLine=true,modifier=Modifier.fillMaxWidth())
-        Text("Select private contacts",fontSize=13.sp,color=p.muted)
-        OutlinedTextField(memberQuery,{memberQuery=it},label={Text("Find contact")},singleLine=true,modifier=Modifier.fillMaxWidth())
-        val candidates=filterPeople(entries.filter{it.system==null},memberQuery,"All",metadata::groups)
-        candidates.take(40).forEach{e->Row(Modifier.fillMaxWidth().clickable{members=if(e.person.id in members)members-e.person.id else members+e.person.id},verticalAlignment=Alignment.CenterVertically){
-            Checkbox(e.person.id in members,{yes->members=if(yes)members+e.person.id else members-e.person.id})
-            HomeAvatar(e,p,28);Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f)){Text(e.person.name,color=p.ink,fontSize=14.sp);Text(chooserCaption(e,cues[e.person.id],metadata.groups(e)),color=p.muted,fontSize=11.sp)}
-        }}
-        if(candidates.size>40)Text("Search to find more contacts.",color=p.muted,fontSize=12.sp)
-        Button(onClick={metadata.saveLabel(oldTitle,title,members);if(detail?.startsWith("label:")==true)detail=groupLabelKey(title.trim());editing=false},enabled=metadata.validLabel(title,oldTitle),modifier=Modifier.fillMaxWidth()){Text("Save label")}
-        if(oldTitle!=null)TextButton(onClick={editing=false;remove=true}){Text("Remove label",color=MaterialTheme.colorScheme.error)}
-    }
-    if(remove)TactileSheet("Remove label?",p,{remove=false}){
-        Text("Only the label will be removed. Contacts stay unchanged.",color=p.ink,fontSize=14.sp)
-        Button(onClick={oldTitle?.let{metadata.removeLabel(it)};detail=null;remove=false;editing=false}){Text("Remove label")}
     }
 }

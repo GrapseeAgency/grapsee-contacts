@@ -7,6 +7,7 @@ final class PeopleJourneyUITests: XCTestCase {
     continueAfterFailure = false
     let app = XCUIApplication()
     let name = "Example " + String(UUID().uuidString.prefix(8))
+    verifyAccountSettingsNavigation(app)
     app.launch()
     app.buttons["add-person"].tap()
     let field = app.textFields["contact-name"]
@@ -82,6 +83,55 @@ final class PeopleJourneyUITests: XCTestCase {
     XCTAssertFalse(restore.exists)
     app.buttons["Contacts"].tap()
     XCTAssertTrue(app.buttons["person-" + name].waitForExistence(timeout: 5))
+  }
+
+  private func verifyAccountSettingsNavigation(_ app: XCUIApplication) {
+    app.launch()
+    let avatar = app.buttons["account-avatar"]
+    XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+    avatar.tap()
+    let heading = app.staticTexts["contacts-settings-title"]
+    let back = app.buttons["contacts-settings-back"]
+    XCTAssertTrue(heading.waitForExistence(timeout: 5))
+    XCTAssertEqual(heading.label, "Account & Settings")
+    XCTAssertFalse(app.buttons["add-person"].exists, "Account must replace the Home screen")
+    func open(_ identifier: String, title: String) {
+      let row = app.buttons[identifier]
+      for _ in 0..<5 where !row.isHittable { app.swipeUp() }
+      for _ in 0..<5 where !row.isHittable { app.swipeDown() }
+      XCTAssertTrue(row.isHittable, "Cannot reach " + identifier)
+      row.tap()
+      XCTAssertTrue(heading.waitForExistence(timeout: 5))
+      XCTAssertEqual(heading.label, title)
+    }
+    func returnToAccount() {
+      XCTAssertTrue(back.isHittable)
+      back.tap()
+      XCTAssertEqual(heading.label, "Account & Settings")
+    }
+    open("contacts-account-general", title: "Contacts General Settings")
+    XCTAssertTrue(app.buttons["contacts-default-all"].exists)
+    returnToAccount()
+    open("contacts-account-sources", title: "Manage Contacts & Sources")
+    XCTAssertTrue(app.buttons["contacts-sources-connect"].exists, "No permission request in the synthetic journey")
+    returnToAccount()
+    open("contacts-account-appearance", title: "Appearance & Views")
+    app.buttons["contacts-theme-dark"].tap()
+    XCTAssertTrue(app.buttons["contacts-theme-dark"].label.contains("Selected"))
+    returnToAccount()
+    back.tap()
+    XCTAssertTrue(avatar.waitForExistence(timeout: 5))
+    avatar.tap()
+    open("contacts-account-appearance", title: "Appearance & Views")
+    XCTAssertTrue(app.buttons["contacts-theme-dark"].label.contains("Selected"))
+    app.buttons["contacts-theme-system"].tap()
+    returnToAccount()
+    open("contacts-account-card-setup", title: "Choose My Card")
+    XCTAssertTrue(app.buttons["contacts-card-create"].exists)
+    returnToAccount()
+    back.tap()
+    XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
+    app.terminate()
   }
 
   private func verifyMaskedPhoneEndingsInDuplicateRows() {

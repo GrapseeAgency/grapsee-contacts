@@ -3,6 +3,7 @@ package com.grapsee.contacts
 import android.content.Context
 import android.net.Uri
 import android.util.AtomicFile
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -11,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -56,11 +58,14 @@ private fun makeBackup(ctx:Context,rows:List<Contact>){
 private data class MgExport(val mime:String,val name:String,val bytes:ByteArray)
 
 @Composable
-internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:(String)->Unit,edit:(Contact)->Unit,metadata:PeopleMetadata){
+internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:(String)->Unit,edit:(Contact)->Unit,metadata:PeopleMetadata,onSubpageChanged:(Boolean)->Unit={}){
     val p=homeColors();val context=LocalContext.current;val scope=rememberCoroutineScope()
     var confirmation by remember(page){mutableStateOf<MgConfirmation?>(null)}
     var info by remember(page){mutableStateOf<String?>(null)}
-    var comparison by remember(page){mutableStateOf<DuplicateGroup?>(null)}
+    var comparison by remember(page){mutableStateOf<String?>(null)}
+    val scroll=rememberLazyListState()
+    SideEffect{onSubpageChanged(comparison!=null)}
+    BackHandler(enabled=comparison!=null){comparison=null}
     var managementMenu by remember{mutableStateOf(false)}
     var ignored by remember{mutableStateOf(setOf<String>())}
     var selected by remember{mutableStateOf(setOf<String>())}
@@ -124,7 +129,7 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
         val count=groups.sumOf { it.rows.size-1 }
         if(count==0)return
         confirmation=MgConfirmation("Merge ${groups.size} duplicate groups?","Only matching contacts without conflicting fields, labels, pinned slots or My Card assignments will merge. ${count} removed donor records can be restored separately from Recently Deleted for 30 days. Restoring a donor does not undo the merged contact.","Merge"){
-            try{require(groups.all(::mergeable));vm.commitManaged(LocalManagement.merge(ManagedBook(vm.rows,vm.trash),groups)){info="Duplicates merged."}}
+            try{require(groups.all(::mergeable));vm.commitManaged(LocalManagement.merge(ManagedBook(vm.rows,vm.trash),groups)){comparison=null;info="Duplicates merged."}}
             catch(_:Exception){info="These contacts changed or contain conflicting fields. Review them again."}
         }
     }
@@ -146,7 +151,54 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
     val currentTrash=LocalManagement.activeTrash(vm.trash).sortedByDescending{it.deletedAt}
     val actualIds=currentTrash.mapTo(mutableSetOf()){it.contact.id};val chosen=selected.intersect(actualIds)
     val title=when(page){"duplicates"->"Merge & Fix Duplicates";"import"->"Import, Export & Backup";else->"Recently Deleted"}
-    Column(Modifier.fillMaxSize().background(p.canvas)) {
+    val compared=comparison?.let{key->groups.firstOrNull{it.key==key}}
+    if(comparison!=null){
+        PeopleToolPage("Compare duplicate contacts","Private Grapsee contacts",p,{comparison=null},"duplicate-comparison-page"){
+            if(compared==null)item{MgCard(p){Text("These records are no longer a matching duplicate group. Return to the scan to review the current address book.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)}}
+            else{
+                item{MgCard(p,p.pill){Column(Modifier.padding(14.dp)){
+                    Text(compared.reason,color=p.ink,fontWeight=FontWeight.SemiBold,fontSize=15.sp)
+                    Text("${compared.rows.size} possible duplicates. Review saved values before merging.",color=p.muted,fontSize=13.sp)
+                }}}
+                compared.rows.forEachIndexed{i,c->
+                    item(key="compare:"+c.id){
+                        MgCaption("CONTACT ${i+1}",p)
+                        Spacer(Modifier.height(6.dp))
+                        MgCard(p){
+                            MgPerson(c,p)
+                            MgDivider(p)
+                            val fields=listOf("Name" to c.name,"Phone" to c.phone,"Alternate phone" to c.secondaryPhone,
+                                "Email" to c.email,"Alternate email" to c.secondaryEmail,"Organization" to c.organization,
+                                "Title" to c.title,"Department" to c.department,"Birthday" to c.birthday,"Website" to c.website,
+                                "Address" to c.address,"Notes" to c.note,"Favorite" to if(c.favorite)"Yes"else"No",
+                                "Labels" to metadata.localGroups(c.id).sorted().joinToString(", "),
+                                "Speed dial" to if(c.id in metadata.pins(false))"Pinned"else"Not pinned",
+                                "My Card" to if(c.id==vm.device.localCard)"Selected"else"Not selected")
+                            fields.forEachIndexed{index,(label,value)->
+                                Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=7.dp)){
+                                    Text(label,color=p.muted,fontSize=11.sp)
+                                    Text(value.ifBlank{"Not set"},color=p.ink,fontSize=14.sp)
+                                }
+                                if(index<fields.lastIndex)MgDivider(p)
+                            }
+                            MgDivider(p)
+                            TextButton(enabled=!busy,onClick={edit(c)},modifier=Modifier.fillMaxWidth()){Text("Edit ${c.name}",color=p.cobalt)}
+                        }
+                    }
+                }
+                val can=mergeable(compared)
+                item{MgCard(p,p.card){
+                    Column(Modifier.padding(14.dp)){
+                        Text(if(can)"No conflicting fields found"else"Manual review required",fontSize=15.sp,color=p.ink,fontWeight=FontWeight.SemiBold)
+                        Text(if(can)"A merge preserves compatible fields. Removed donors remain recoverable separately; restoring a donor does not undo the merge."
+                            else "Conflicting, ambiguous, pinned, labeled or My Card records cannot be merged automatically. Edit or keep them separately.",fontSize=13.sp,color=p.muted)
+                        if(can){Spacer(Modifier.height(10.dp));Button(enabled=!busy,onClick={merge(listOf(compared))},modifier=Modifier.fillMaxWidth()){Text("Merge contacts")}}
+                    }
+                }}
+                item{TextButton(onClick={comparison=null},modifier=Modifier.fillMaxWidth()){Text("Return to duplicate groups",color=p.cobalt)}}
+            }
+        }
+    }else Column(Modifier.fillMaxSize().background(p.canvas)) {
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
             IconTap("back","Back",p.ink,action=back)
             Text(title,Modifier.weight(1f),fontSize=18.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
@@ -158,7 +210,7 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
             IconTap("more","More management options",p.ink){managementMenu=true}
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth(),color=p.cobalt)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f),contentPadding=PaddingValues(start=15.dp,end=15.dp,top=12.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        LazyColumn(Modifier.fillMaxWidth().weight(1f),state=scroll,contentPadding=PaddingValues(start=15.dp,end=15.dp,top=12.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             when(page){
                 "duplicates"->{
                     item{
@@ -189,7 +241,7 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
                             g.rows.forEach{c->MgPerson(c,p)}
                             MgDivider(p)
                             Row(Modifier.fillMaxWidth().padding(4.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                                TextButton(onClick={comparison=g}){Text("View detail comparison",fontSize=11.sp,color=p.ink)}
+                                TextButton(onClick={comparison=g.key}){Text("View detail comparison",fontSize=11.sp,color=p.ink)}
                                 TextButton(onClick={ignored=ignored+g.key}){Text("Ignore",fontSize=11.sp,color=p.ink)}
                             }
                         }
@@ -314,18 +366,7 @@ internal fun ContactsManagement(vm:BookModel,page:String,back:()->Unit,navigate:
         Button(enabled=!busy,onClick={confirmation=null;c.run()},modifier=Modifier.fillMaxWidth()){Text(c.action)}
     }}
     info?.let{message->TactileSheet("Contacts",p,{info=null}){Text(message,color=p.ink,fontSize=14.sp)}}
-    comparison?.let{g->TactileSheet("Compare duplicate contacts",p,{comparison=null}){
-        g.rows.forEach{c->
-            MgPerson(c,p)
-            val values=listOf(c.organization,c.title,c.department,c.phone,c.secondaryPhone,c.email,c.secondaryEmail,c.birthday,c.website,c.address,c.note).filter{it.isNotBlank()}
-            values.forEach{Text(it,fontSize=12.sp,color=p.muted)}
-            TextButton(onClick={comparison=null;edit(c)}){Text("Edit ${c.name}")}
-            MgDivider(p)
-        }
-        val can=mergeable(g)
-        Text(if(can)"No conflicting fields found." else "Conflicting, ambiguous, pinned, labeled or My Card records cannot be merged automatically. Edit or keep them separately.",fontSize=12.sp,color=p.muted)
-        if(can)Button(enabled=!busy,onClick={comparison=null;merge(listOf(g))}){Text("Merge")}
-    }}
+
 }
 @Composable private fun MgCaption(text:String,p:HomeColors,modifier:Modifier=Modifier)=Text(text,modifier.padding(top=5.dp),fontSize=11.sp,color=p.muted,fontWeight=FontWeight.Medium)
 @Composable private fun MgCard(p:HomeColors,tint:Color=p.row,content:@Composable ColumnScope.()->Unit){

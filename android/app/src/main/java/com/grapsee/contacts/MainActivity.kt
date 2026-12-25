@@ -48,6 +48,7 @@ import kotlinx.coroutines.withContext
 
 class BookModel(app: Application) : AndroidViewModel(app) {
     private val store = LocalBook(app)
+    internal val preferences=ContactsPreferences(app)
     internal val device = DeviceContactsState(app, viewModelScope)
     var rows by mutableStateOf<List<Contact>>(emptyList())
         private set
@@ -125,8 +126,14 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         setContent {
+            val dark=model.preferences.theme.dark(isSystemInDarkTheme())
+            LaunchedEffect(dark) {
+                val style=if(dark)SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    else SystemBarStyle.light(android.graphics.Color.TRANSPARENT,android.graphics.Color.TRANSPARENT)
+                enableEdgeToEdge(statusBarStyle=style,navigationBarStyle=style)
+            }
             val scheme =
-                if (isSystemInDarkTheme())
+                if (dark)
                     darkColorScheme(
                         primary = Color(0xff80aaff),
                         secondary = Color(0xffbcc5d5),
@@ -141,8 +148,10 @@ class MainActivity : ComponentActivity() {
                         surface = Color(0xfffaf9f5),
                         surfaceContainer = Color(0xfff5f2ed),
                     )
-            MaterialTheme(colorScheme = scheme) {
-                Surface(modifier = Modifier.fillMaxSize()) { Book(model) }
+            CompositionLocalProvider(LocalContactsDark provides dark) {
+                MaterialTheme(colorScheme=scheme) {
+                    Surface(modifier=Modifier.fillMaxSize()){Book(model)}
+                }
             }
         }
     }
@@ -163,7 +172,8 @@ private fun Book(vm: BookModel) {
     var query by remember { mutableStateOf("") }
     var stars by rememberSaveable { mutableStateOf(false) }
     var deletion by remember { mutableStateOf(false) }
-    var homeMenu by remember { mutableStateOf<String?>(null) }
+    var pageTrail by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var toolSubpage by remember(screen){mutableStateOf(false)}
     var numberAction by remember { mutableStateOf<PendingContactNumber?>(null) }
     val metadata=rememberPeopleMetadata()
     val p=homeColors()
@@ -174,7 +184,11 @@ private fun Book(vm: BookModel) {
     val recoveryGrant=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
         if(granted){device.connect();screen="list"} else vm.notice="Device contacts permission is off. No private records were changed."
     }
-    val entries=if(device.enabled)device.directory.people.map{Entry(it.contact,it)}else vm.rows.map{Entry(it,localGroups=metadata.localGroups(it.id))}
+    val entries=if(device.enabled)device.directory.people.map{Entry(it.contact,it)}else if(vm.readable)vm.rows.map{Entry(it,localGroups=metadata.localGroups(it.id))}else emptyList()
+    val sourceGrant=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        if(granted && screen=="sources")device.connect()
+        else if(!granted)vm.notice="Device contact access was not granted. Your private contacts are unchanged."
+    }
     val selected=if(currentDevice)device.directory.people.find{it.contact.id==currentId}?.let{Entry(it.contact,it)}
         else vm.rows.find{it.id==currentId}?.let{Entry(it,localGroups=metadata.localGroups(it.id))}
     val card=entries.find{it.person.id==if(device.enabled)device.deviceCard else device.localCard}
@@ -211,13 +225,28 @@ private fun Book(vm: BookModel) {
         if(!vm.readable)return null
         return vm.rows.find{it.id==entry.person.id}?.let{Entry(it,localGroups=metadata.localGroups(it.id))}
     }
-    fun go(page:String) {
-        if(page=="settings"){homeMenu="settings";screen="list"}
-        else screen=page
+    fun switchPage(page:String) {
+        screen=page
         if(page!="search")query=""
         if(page=="list")stars=false
         if(page!="detail"&&page!="edit")setSelection(null)
         numberAction=null
+    }
+    fun go(page:String) {
+        val target=if(page=="settings")"account"else page
+        if(target==screen)return
+        // A detail selection is not retained in a settings navigation trail.
+        pageTrail=ArrayList((pageTrail+if(screen=="detail")detailReturn else screen).takeLast(12))
+        switchPage(target)
+    }
+    fun topLevel(page:String){
+        if(page=="settings"||page=="account"||page=="manage")go(page)
+        else{pageTrail=arrayListOf();switchPage(page)}
+    }
+    fun backPage(){
+        val previous=pageTrail.lastOrNull()?:"list"
+        pageTrail=ArrayList(pageTrail.dropLast(1))
+        switchPage(previous)
     }
     fun launch(intent:Intent) {
         try{ctx.startActivity(intent)}
@@ -254,16 +283,18 @@ private fun Book(vm: BookModel) {
     }
     fun detailBack(){screen=detailReturn;setSelection(null)}
     BackHandler(enabled=screen!="list"&&screen!="edit"&&!vm.loading){
-        when(screen){"detail"->detailBack();else->go("list")}
+        when(screen){"detail"->detailBack();else->backPage()}
     }
     val needsPrivate=screen=="edit"||screen in setOf("duplicates","import","trash")||(screen=="detail"&&!currentDevice)
-    if(!vm.readable && (!device.enabled||needsPrivate)) {
+    val independentPage=screen in accountRoutes
+    if(!vm.readable && (!device.enabled||needsPrivate) && !independentPage) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
             Text("Grapsee Contacts",style=MaterialTheme.typography.headlineSmall)
             if(vm.loading)LinearProgressIndicator(Modifier.fillMaxWidth())
             else{
                 Text("Could not open the private address book. Nothing was changed.")
                 Button(onClick=vm::reload){Text("Try again")}
+                TextButton(onClick={go("account")}){Text("Account & Settings")}
                 TextButton(onClick={
                     if(device.enabled){go("list")}
                     else if(device.hasPermission()){device.connect();go("list")}
@@ -274,7 +305,7 @@ private fun Book(vm: BookModel) {
     } else if(screen=="list") {
         ContactsHome(vm,query,{query=it},stars,{stars=it},
             addLocal={if(vm.readable){setSelection(null);editReturn="list";detailReturn="list";screen="edit"}else vm.notice="The private address book could not be opened."},
-            openEntry=::open,metadata=metadata,navigate=::go,requestedMenu=homeMenu,menuConsumed={homeMenu=null})
+            openEntry=::open,metadata=metadata,navigate=::go)
     } else if(screen=="edit") {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp)){
             Spacer(Modifier.height(16.dp))
@@ -286,38 +317,63 @@ private fun Book(vm: BookModel) {
                 if(latest!=baseline)vm.notice="The contact changed while you were editing. Reopen it before saving."
                 else vm.commit(Directory.put(vm.rows,draft)) {
                     setSelection(Entry(draft))
-                    screen=if(editReturn=="card")"card" else "detail"
+                    screen=when(editReturn){"card"->"card";"card-picker"->{setSelection(null);"card-picker"};else->"detail"}
                 }
             }
         }
     } else Column(Modifier.fillMaxSize().background(p.canvas).safeDrawingPadding().imePadding()) {
         Box(Modifier.weight(1f)) {
             when(screen) {
-                "search"->PeopleSearchPage(entries,p,query,{query=it},{go("list")},::open,::communicate,voice,metadata,isDevice=device.enabled)
-                "favorites"->PeopleFavoritesPage(entries,p,device.enabled,{go("list")},::open,::communicate,::add,::favorite,metadata,card)
-                "groups"->PeopleGroupsPage(entries,p,device.enabled,{go("list")},::open,::communicate,{go("favorites")},metadata)
-                "duplicates","import","trash" -> ContactsManagement(vm,screen,{go("list")},::go,{ c -> edit(Entry(c,localGroups=metadata.localGroups(c.id))) },metadata)
+                "search"->PeopleSearchPage(entries,p,query,{query=it},::backPage,::open,::communicate,voice,metadata,isDevice=device.enabled,onSubpageChanged={toolSubpage=it})
+                "favorites"->PeopleFavoritesPage(entries,p,device.enabled,::backPage,::open,::communicate,::add,::favorite,metadata,card,onSubpageChanged={toolSubpage=it})
+                "groups"->PeopleGroupsPage(entries,p,device.enabled,::backPage,::open,::communicate,{go("favorites")},metadata,onSubpageChanged={toolSubpage=it})
+                "duplicates","import","trash" -> ContactsManagement(vm,screen,::backPage,::go,{ c -> edit(Entry(c,localGroups=metadata.localGroups(c.id))) },metadata,onSubpageChanged={toolSubpage=it})
+                in accountRoutes -> ContactsAccountPage(screen,vm,entries,card,metadata,::go,::backPage,
+                    connectDevice={if(device.hasPermission())device.connect()else sourceGrant.launch(android.Manifest.permission.READ_CONTACTS)},
+                    disconnectDevice={metadata.clearDeviceSession();device.disconnect()},
+                    permissionSettings={launch(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",ctx.packageName,null)))},
+                    displaySettings={launch(Intent(android.provider.Settings.ACTION_DISPLAY_SETTINGS))},
+                    openDeviceContacts={if(device.canUseDevice())launch(Intent(Intent.ACTION_VIEW,android.provider.ContactsContract.Contacts.CONTENT_URI))else vm.notice="Device contacts are not available."},
+                    selectCard={entry->
+                        val current=resolve(entry)
+                        if(current!=null&&(current.system!=null)==device.enabled){
+                            device.setCard(current.person.id)
+                            screen="card"
+                        }else vm.notice="This contact is no longer available."
+                    },
+                    clearCard={device.setCard(null)},
+                    createPerson=::add)
                 "detail","card" -> {
                     val current=if(screen=="card")card else selected
                     if(current!=null) {
                         ContactProfilePage(current,screen=="card",
-                            back={if(screen=="card")go("list")else detailBack()},
+                            back={if(screen=="card")backPage()else detailBack()},
                             edit={edit(current)},favorite={favorite(current,!current.person.favorite)},
                             onDelete={if(current.system==null){setSelection(current);deletion=true}},
-                            setCard={if((current.system!=null)==device.enabled){device.setCard(current.person.id);screen="card"}else vm.notice="Switch to the private address book to choose a private My Card."},
+                            setCard={
+                                if((current.system!=null)==device.enabled&&resolve(current)!=null){
+                                    device.setCard(current.person.id)
+                                    pageTrail=ArrayList((pageTrail+detailReturn).takeLast(12))
+                                    switchPage("card")
+                                }else vm.notice="Switch to the private address book to choose a private My Card."
+                            },
                             sharing=sharing,notice={vm.notice=it},
-                            clearCard={device.setCard(null);go("list")},
+                            clearCard={device.setCard(null);switchPage("card-picker")},
                             sourceAvailable={if(current.system==null)vm.readable&&vm.rows.any{it==current.person}
-                                else device.canUseDevice()&&device.directory.people.any{it==current.system}})
+                                else device.canUseDevice()&&device.directory.people.any{it==current.system}},
+                            onSubpageChanged={toolSubpage=it})
                     } else Column(Modifier.fillMaxSize().padding(20.dp)){
-                        TextButton(onClick={go("list")}){Text("People")}
+                        TextButton(onClick=::backPage){Text("Back")}
                         if(device.busy)LinearProgressIndicator(Modifier.fillMaxWidth())
-                        else Text(if(screen=="card")"Choose My Card from Contacts." else "This contact is no longer available.",color=p.muted)
+                        else if(screen=="card"){
+                            Text("Choose your own contact as My Card.",color=p.muted)
+                            Button(onClick={switchPage("card-picker")}){Text("Choose My Card")}
+                        }else Text("This contact is no longer available.",color=p.muted)
                     }
                 }
             }
         }
-        SharedContactsNav(screen,p,::go)
+        if(screen !in accountRoutes&&!toolSubpage)SharedContactsNav(screen,p,::topLevel)
     }
     if(deletion&&selected!=null&&selected.system==null) {
         TactileSheet("Delete ${selected.person.name}?",p,{deletion=false}){
@@ -353,8 +409,8 @@ private data class PendingContactNumber(val id:String,val device:Boolean,val mes
     HorizontalDivider(color=p.rule)
     Row(Modifier.fillMaxWidth().background(p.canvas).padding(vertical=5.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
         listOf(Triple("Favorites","star","favorites"),Triple("Contacts","contacts","list"),Triple("Groups","groups","groups"),
-            Triple("Fix & Manage","manage","duplicates"),Triple("Settings","settings","settings")).forEach{(title,icon,key)->
-            val active=when(key){"list"->screen in setOf("list","search","detail","card");"duplicates"->screen in setOf("duplicates","import","trash");else->screen==key}
+            Triple("Fix & Manage","manage","manage"),Triple("Settings","settings","settings")).forEach{(title,icon,key)->
+            val active=when(key){"list"->screen in setOf("list","search","detail","card");"manage"->screen in setOf("manage","duplicates","import","trash");else->screen==key}
             Column(Modifier.weight(1f).heightIn(min=48.dp).semantics{selected=active}.clickable(role=Role.Tab){go(key)}.padding(horizontal=2.dp),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                 Glyph(if(key=="list"&&active)"contacts-filled"else if(key=="favorites"&&active)"star-fill"else icon,if(active)p.cobalt else p.muted,24)
@@ -455,22 +511,14 @@ private fun Editor(original: Contact?, busy: Boolean, cancel: () -> Unit, save: 
         Field("Address",address,{address=it},500,multi=true)
         Field("Notes", note, { note = it }, 2000, multi = true)
     }
-    if (discard)
-        AlertDialog(
-            onDismissRequest = { discard = false },
-            title = { Text("Discard changes?") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        discard = false
-                        cancel()
-                    }
-                ) {
-                    Text("Discard")
-                }
-            },
-            dismissButton = { TextButton(onClick = { discard = false }) { Text("Keep editing") } },
-        )
+    if(discard){
+        val palette=homeColors()
+        TactileSheet("Discard changes?",palette,{discard=false}){
+            Text("Your unsaved edits will be lost. The saved contact is unchanged.",color=palette.muted)
+            Button(onClick={discard=false;cancel()},modifier=Modifier.fillMaxWidth()){Text("Discard")}
+            TextButton(onClick={discard=false}){Text("Keep editing")}
+        }
+    }
 }
 
 @Composable

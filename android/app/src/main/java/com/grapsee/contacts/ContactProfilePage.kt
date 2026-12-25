@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -126,7 +127,7 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
 @Composable internal fun ContactProfilePage(
     entry:Entry, isCard:Boolean, back:()->Unit, edit:()->Unit, favorite:()->Unit,
     onDelete:()->Unit, setCard:()->Unit, sharing:ContactSharing, notice:(String)->Unit,
-    clearCard:()->Unit,sourceAvailable:()->Boolean,
+    clearCard:()->Unit,sourceAvailable:()->Boolean,onSubpageChanged:(Boolean)->Unit={},
 ) {
     val p=homeColors()
     val ctx=LocalContext.current
@@ -174,6 +175,34 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
         else notice("No valid "+if(mode=="email") "email address is saved." else "number is saved.")
     }
     fun share(mode:String) { if(!checkSource())return;shareMode=mode;includePhones=true;includeEmails=true;includeOrg=true;sheet="confirm-share" }
+    SideEffect{onSubpageChanged(qrPayload!=null)}
+    BackHandler(enabled=qrPayload!=null){qrPayload=null}
+    val fullQR=qrPayload
+    if(fullQR!=null){
+        Column(Modifier.fillMaxSize().background(p.canvas)){
+            Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+                IconTap("back","Back to My Card",p.ink){qrPayload=null}
+                Text("Contact QR code",fontSize=19.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+            }
+            HorizontalDivider(color=p.rule)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(15.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                val bitmap=remember(fullQR){
+                    try{
+                        val matrix=QRCodeWriter().encode(fullQR,BarcodeFormat.QR_CODE,512,512,mapOf(EncodeHintType.CHARACTER_SET to "UTF-8"))
+                        val width=matrix.width;val height=matrix.height;val pixels=IntArray(width*height){i->if(matrix[i%width,i/width])android.graphics.Color.BLACK else android.graphics.Color.WHITE}
+                        android.graphics.Bitmap.createBitmap(pixels,width,height,android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+                    }catch(_:Exception){null}
+                }
+                ProfileCard(p){
+                    if(bitmap!=null)Image(bitmap,"QR code containing selected contact details",Modifier.fillMaxWidth().padding(12.dp).aspectRatio(1f))
+                    else Text("This card is too large to make into a QR code. Export the vCard instead.",Modifier.padding(12.dp),color=p.muted)
+                }
+                Text("Show this code only to someone you want to share the selected contact details with.",fontSize=13.sp,color=p.muted)
+                OutlinedButton(onClick={qrPayload=null},modifier=Modifier.fillMaxWidth()){Text("Close QR code")}
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal=9.dp).padding(top=22.dp),verticalAlignment=Alignment.CenterVertically) {
             IconTap("back","People",p.ink,action=back)
@@ -316,20 +345,7 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
             },modifier=Modifier.fillMaxWidth()){Text(if(shareMode=="qr")"Show QR code" else if(shareMode=="save")"Choose save location" else "Choose sharing app")}
         }
     }
-    qrPayload?.let { payload ->
-        TactileSheet("Contact QR code",p,{qrPayload=null}) {
-            val bitmap=remember(payload){
-                try {
-                    val matrix=QRCodeWriter().encode(payload,BarcodeFormat.QR_CODE,512,512,mapOf(EncodeHintType.CHARACTER_SET to "UTF-8"))
-                    val width=matrix.width;val height=matrix.height;val pixels=IntArray(width*height){i->if(matrix[i%width,i/width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE}
-                    android.graphics.Bitmap.createBitmap(pixels,width,height,android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
-                } catch (_:Exception){null}
-            }
-            if(bitmap!=null)Image(bitmap,"QR code containing selected contact details",Modifier.fillMaxWidth().aspectRatio(1f))
-            else Text("This card is too large to make into a QR code. Export the vCard instead.",color=p.muted)
-            Text("Show this code only to someone you want to share the selected contact details with.",fontSize=12.sp,color=p.muted)
-        }
-    }
+
 }
 @Composable private fun ProfileCard(p:HomeColors,content:@Composable ColumnScope.()->Unit) {
     Column(Modifier.fillMaxWidth().shadow(2.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp))

@@ -89,8 +89,16 @@ import CoreImage.CIFilterBuiltins
 }
 @main @MainActor struct ContactsApp: App {
   @StateObject var book = AddressBook()
+  @AppStorage("contacts.appearance") private var appearance = "system"
+  private var preferredScheme: ColorScheme? {
+    switch appearance {
+    case "light": return .light
+    case "dark": return .dark
+    default: return nil
+    }
+  }
   var body: some Scene {
-    WindowGroup { PeopleView().environmentObject(book) }
+    WindowGroup { PeopleView().environmentObject(book).preferredColorScheme(preferredScheme) }
   }
 }
 struct DraftRoute: Identifiable {
@@ -286,14 +294,17 @@ private enum HomeFilter: Hashable {
   case all, favorites, group(String), deviceGroup(String), unlabeled
 }
 
-private enum HomePanel: String, Identifiable {
-  case menu, settings, groups, manage, profile, filters, pickFavorite, labels, labelMembers
-
-  var id: String { rawValue }
-}
-
 private enum ContactSource: String, CaseIterable { case all = "All sources", local = "Grapsee local", device = "Device read-only" }
-private enum DirectoryPage: String { case home, search, favorites, groups, manage, duplicates, backup, deleted, card }
+private enum DirectoryPage: String {
+  case home, search, favorites, groups, manage, duplicates, backup, deleted, card, deviceDetail
+  case account, general, sources, appearance, privacy, help, filters, cardSelection, favoriteManagement, pinManagement, labelManagement, labelMembers
+  var isSettings: Bool {
+    switch self {
+    case .account, .general, .sources, .appearance, .privacy, .help, .filters, .cardSelection, .favoriteManagement, .pinManagement, .labelManagement, .labelMembers, .deviceDetail: return true
+    default: return false
+    }
+  }
+}
 private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phone", email = "Email", company = "Company", notes = "Notes", favorites = "Favorites" }
 @MainActor struct PeopleView: View {
   @EnvironmentObject var book: AddressBook
@@ -304,6 +315,11 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @StateObject private var device = DeviceBook()
   @State private var query = ""
   @State private var page: DirectoryPage = .home
+  @State private var pageTrail: [DirectoryPage] = []
+  @State private var managementQuery = ""
+  @AppStorage("contacts.appearance") private var appearance = "system"
+  @AppStorage("contacts.defaultSource") private var defaultSource = "all"
+  @AppStorage("contacts.descending") private var descending = false
   @State private var source: ContactSource = .all
   @State private var selectedMergeRows: [Person] = []
   @State private var pendingEraseIDs: Set<UUID> = []
@@ -321,6 +337,9 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @State private var selectedGroup = ""
   @State private var groupQuery = ""
   @State private var newLabel = false
+  @State private var renameLabel = false
+  @State private var removeLabel = false
+  @State private var creatingMyCard = false
   @State private var importer = false
   @State private var exporter = false
   @State private var output = ContactExport(data: Data())
@@ -331,10 +350,8 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @AppStorage("contacts.pinned") private var pinStorage = ""
   @FocusState private var searchFocused: Bool
   @State private var filter: HomeFilter = .all
-  @State private var descending = false
   @State private var draft: DraftRoute?
   @State private var path: [UUID] = []
-  @State private var panel: HomePanel?
   @State private var deviceSelection: DevicePerson?
   @AppStorage("contacts.personalCard") private var personalCard = ""
   private var palette: HomePalette { HomePalette(dark: scheme == .dark) }
@@ -403,8 +420,9 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           case .backup: backupPage
           case .deleted: deletedPage
           case .card: cardPage
+          default: settingsRoute
           }
-          tabBar
+          if !page.isSettings && !pageTrail.contains(where: { $0.isSettings }) { tabBar }
         }
       }
       .background(palette.background.ignoresSafeArea())
@@ -419,21 +437,19 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       }
     }
     .tint(palette.blue)
-    .task { if scenePhase == .active { device.activate(); book.pruneExpired(); cleanMetadata() } }
+    .task { if scenePhase == .active { device.activate(); book.pruneExpired(); cleanMetadata(); if page == .home { applyDefaultSource() } } }
     .onChange(of: book.people) { _ in cleanMetadata() }
     .onChange(of: book.trash) { _ in checkedTrash = checkedTrash.intersection(book.trash.map(\.id)) }
     .onChange(of: scenePhase) { value in
-      deviceSelection = nil
+      closeDeviceDetails()
       if value == .active { device.activate(); book.pruneExpired() }
       else { device.suspend(); recentSearches = []; query = ""; searchFocused = false }
     }
     .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange)) { _ in
       guard scenePhase == .active else { return }
-      deviceSelection = nil
+      closeDeviceDetails()
       device.refresh()
     }
-    .sheet(item: $panel) { item in panelView(item) }
-    .sheet(item: $deviceSelection) { row in DeviceDetails(row: row, palette: palette, canAct: { device.permits(row.id) }) }
     .fileImporter(isPresented: $importer, allowedContentTypes: [.vCard, .json]) { result in
       do {
         let url = try result.get()
@@ -494,11 +510,23 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         } else { book.message = "Enter a new label name of up to 80 characters." }
       }
     }
-    .sheet(item: $draft) { route in
+    .alert("Rename local label", isPresented: $renameLabel) {
+      TextField("Label name", text: $groupName)
+      Button("Cancel", role: .cancel) {}
+      Button("Rename") { updateLabel(to: groupName.cleaned) }
+    } message: { Text("Only active local contacts change. Historical backups and deleted entries retain the original labels.") }
+    .alert("Remove local label?", isPresented: $removeLabel) {
+      Button("Cancel", role: .cancel) {}
+      Button("Remove", role: .destructive) { updateLabel(to: nil) }
+    } message: { Text("Contacts remain in your address book. Historical backups and deleted entries retain their previous labels.") }
+    .fullScreenCover(item: $draft, onDismiss: { creatingMyCard = false }) { route in
       EditView(initial: route.person, isNew: route.isNew) { updated in
         guard let next = try? Directory.put(book.people, updated), book.save(next) else { return false }
         draft = nil
-        if route.isNew { page = .home; path.append(updated.id) }
+        if route.isNew {
+          if creatingMyCard { personalCard = updated.id.uuidString; creatingMyCard = false; returnPage() }
+          else { navigate(.home); path.append(updated.id) }
+        }
         return true
       }
     }
@@ -510,10 +538,10 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
 
   private var header: some View {
     HStack(spacing: 10) {
-      Button { page = .card } label: {
+      Button { openPage(.account) } label: {
         if let myCard { avatar(HomeContact(local: myCard, device: nil), size: 30) }
         else { Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(palette.subtle) }
-      }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("My Card")
+      }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
       VStack(alignment: .leading, spacing: 1) {
         Text("Contacts").font(.title2.weight(.semibold))
         Text("\(all.count) \(all.count == 1 ? "contact" : "contacts")").font(.subheadline).foregroundStyle(palette.subtle)
@@ -521,21 +549,21 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       Spacer(minLength: 4)
       iconButton("plus", "Add person") { draft = DraftRoute(person: Person(), isNew: true) }
         .accessibilityIdentifier("add-person").disabled(book.unreadable)
-      iconButton("line.3.horizontal", "Menu") { panel = .menu }
+      iconButton("line.3.horizontal", "Menu") { openPage(.account) }
     }.padding(.horizontal, 15).padding(.top, 14).padding(.bottom, 12)
   }
   // Keep essential actions fixed without reserving a multi-line title block at
   // accessibility sizes. The full-size heading and count move into the list.
   private var accessibleHeader: some View {
     HStack(spacing: 12) {
-      Button { page = .card } label: {
+      Button { openPage(.account) } label: {
         if let myCard { avatar(HomeContact(local: myCard, device: nil), size: 30) }
         else { Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(palette.subtle) }
-      }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("My Card")
+      }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
       Spacer()
       iconButton("plus", "Add person") { draft = DraftRoute(person: Person(), isNew: true) }
         .accessibilityIdentifier("add-person").disabled(book.unreadable)
-      iconButton("line.3.horizontal", "Menu") { panel = .menu }
+      iconButton("line.3.horizontal", "Menu") { openPage(.account) }
     }.padding(.horizontal, 15).padding(.vertical, 6)
   }
 
@@ -570,7 +598,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
               Text(query.isEmpty ? "Add a person or connect device contacts to get started." : "Try another name, organization, phone or email.")
                 .font(.subheadline).foregroundStyle(palette.subtle)
               if query.isEmpty && !device.connected {
-                Button("Connect device contacts") { panel = .settings }.foregroundStyle(palette.blue)
+                Button("Connect device contacts") { openPage(.sources) }.foregroundStyle(palette.blue)
               }
             }.padding(15)
           } else {
@@ -618,7 +646,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         searchFocused = true
         book.message = "Use the microphone on your iPhone keyboard to dictate your search, if available."
       }
-      iconButton("slider.horizontal.3", "Filter and sort") { panel = .filters }
+      iconButton("slider.horizontal.3", "Filter and sort") { openPage(.filters) }
     }.padding(.leading, 12).padding(.trailing, 3)
       .background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
       .overlay { RoundedRectangle(cornerRadius: 9).stroke(palette.line, lineWidth: 0.8) }
@@ -726,7 +754,10 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private func select(_ row: HomeContact) {
     if page == .search { rememberSearch() }
     if let person = row.local { path.append(person.id) }
-    else if let contact = row.device, device.permits(contact.id) { deviceSelection = contact }
+    else if let contact = row.device, device.permits(contact.id) {
+      deviceSelection = contact
+      openPage(.deviceDetail)
+    }
   }
   private func open(_ scheme: String, number: String) {
     guard let url = URL(string: scheme + ":" + number) else { return }
@@ -834,7 +865,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     tab("Contacts", "person.crop.rectangle.fill", [.home,.search,.card].contains(page)) { navigate(.home) }
     tab("Groups", "person.2", page == .groups) { navigate(.groups) }
     tab("Fix & Manage", "briefcase", [.manage,.duplicates,.backup,.deleted].contains(page)) { navigate(.manage) }
-    tab("Settings", "gearshape", false) { panel = .settings }
+    tab("Settings", "gearshape", false) { openPage(.account) }
   }
 
   private func tab(_ title: String, _ icon: String, _ selected: Bool, action: @escaping () -> Void) -> some View {
@@ -851,13 +882,33 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         }.frame(maxWidth: .infinity, minHeight: 44)
       }
     }.buttonStyle(.plain).foregroundStyle(selected ? palette.blue : palette.subtle)
-      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
   }
 
+  private func applyDefaultSource() { source = defaultSource == "local" ? .local : .all }
   private func navigate(_ target: DirectoryPage) {
-    path = []; page = target; filter = .all; query = ""; scope = .all
-    if target == .home || target == .groups { source = .all }
+    path = []; pageTrail = []; page = target; filter = .all; query = ""; scope = .all
+    if target == .home { applyDefaultSource() }
+    else if target == .groups { source = .all }
     searchFocused = false
+  }
+  private func openPage(_ target: DirectoryPage) {
+    if page == target { return }
+    path = []
+    searchFocused = false
+    managementQuery = ""
+    pageTrail.append(page)
+    page = target
+  }
+  private func returnPage() {
+    path = []
+    managementQuery = ""
+    if let previous = pageTrail.popLast() { page = previous }
+    else { navigate(.home) }
+  }
+  private func closeDeviceDetails() {
+    deviceSelection = nil
+    if page == .deviceDetail { returnPage() }
   }
   private func cleanMetadata() {
     let active = Set(book.people.map { $0.id.uuidString })
@@ -872,7 +923,10 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   }
   private func pageHeader<Actions: View>(_ title: String, _ subtitle: String? = nil, @ViewBuilder actions: () -> Actions) -> some View {
     HStack(spacing: 6) {
-      iconButton("chevron.left", "Back") { navigate(page == .duplicates || page == .backup || page == .deleted ? .manage : .home) }
+      iconButton("chevron.left", "Back") {
+        if !pageTrail.isEmpty { returnPage() }
+        else { navigate(page == .duplicates || page == .backup || page == .deleted ? .manage : .home) }
+      }
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
         if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(palette.subtle) }
@@ -998,14 +1052,14 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private var favoritesPage: some View {
     VStack(spacing: 8) {
       HStack(spacing: 10) {
-        Button { navigate(.card) } label: { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(palette.subtle) }.buttonStyle(.plain)
+        Button { openPage(.account) } label: { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(palette.subtle) }.buttonStyle(.plain).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
         VStack(alignment: .leading) {
           Text("Favorites").font(.title2.bold())
           Text("\(favorites.count) starred contacts").font(.subheadline).foregroundStyle(palette.subtle)
         }
         Spacer()
-        iconButton("plus", "Add favorite") { panel = .pickFavorite }
-        iconButton("arrow.up.arrow.down", "Manage speed dial") { book.message = "Press and hold any favorite to pin or unpin a speed-dial slot." }
+        iconButton("plus", "Add favorite") { openPage(.favoriteManagement) }
+        iconButton("arrow.up.arrow.down", "Manage speed dial") { openPage(.pinManagement) }
       }.padding(.horizontal, 15).padding(.vertical, 12)
       searchBar.padding(.horizontal, 15)
       ScrollView(.horizontal, showsIndicators: false) {
@@ -1108,7 +1162,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           sectionTitle("ACTIONS")
           sheetCard {
             lineRow("plus", "Create New Label", "Organize local contacts into lists") { groupName = ""; newLabel = true }
-            lineRow("gearshape", "Manage Labels & Group Rules", "Assign local contacts to labels") { panel = .labels }
+            lineRow("gearshape", "Manage Labels & Group Rules", "Assign local contacts to labels") { openPage(.labelManagement) }
           }
         }.padding(15)
       }
@@ -1118,24 +1172,24 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     Group {
       if let myCard {
         DetailView(person: myCard, myCard: true, edit: { draft = DraftRoute(person: myCard, isNew: false) },
-          deleted: { navigate(.home) }, footer: AnyView(EmptyView()), back: { navigate(.home) }, chooseCard: { panel = .profile })
+          deleted: { if pageTrail.isEmpty { navigate(.home) } else { returnPage() } }, footer: AnyView(EmptyView()), back: { returnPage() }, chooseCard: { openPage(.cardSelection) })
       } else {
-        pageHeader("My Card") { iconButton("pencil", "Choose My Card") { panel = .profile } }
-        sheetCard { lineRow("person.crop.circle", "Set up My Card", "Choose your own local contact") { panel = .profile } }.padding(15)
+        pageHeader("My Card") { iconButton("pencil", "Choose My Card") { openPage(.cardSelection) } }
+        sheetCard { lineRow("person.crop.circle", "Set up My Card", "Choose your own local contact") { openPage(.cardSelection) } }.padding(15)
         Spacer()
       }
     }
   }
   private var managePage: some View {
     VStack(spacing: 0) {
-      pageHeader("Fix & Manage") { iconButton("ellipsis", "Menu") { panel = .menu } }
+      pageHeader("Fix & Manage") { iconButton("ellipsis", "Menu") { openPage(.account) } }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           sectionTitle("CONTACT TOOLS")
           sheetCard {
-            lineRow("person.2.badge.plus", "Merge & Fix Duplicates", "Review local matching names") { navigate(.duplicates) }
-            lineRow("arrow.up.arrow.down.circle", "Import, Export & Backup", "Transfer local contacts using files") { navigate(.backup) }
-            lineRow("trash", "Recently Deleted", "\(book.trash.count) recoverable local contacts") { navigate(.deleted) }
+            lineRow("person.2.badge.plus", "Merge & Fix Duplicates", "Review local matching names") { openPage(.duplicates) }
+            lineRow("arrow.up.arrow.down.circle", "Import, Export & Backup", "Transfer local contacts using files") { openPage(.backup) }
+            lineRow("trash", "Recently Deleted", "\(book.trash.count) recoverable local contacts") { openPage(.deleted) }
           }
         }.padding(15)
       }
@@ -1150,7 +1204,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     return VStack(spacing: 0) {
       pageHeader("Merge & Fix Duplicates") {
         iconButton("arrow.clockwise", "Rescan duplicates") { ignored = [] }
-        iconButton("ellipsis", "Menu") { panel = .menu }
+        iconButton("ellipsis", "Menu") { openPage(.account) }
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
@@ -1289,150 +1343,518 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     }
   }
 
-  private func panelView(_ item: HomePanel) -> some View {
-    VStack(alignment: .leading, spacing: 14) {
-      panelHeader(item)
+  private var settingsRoute: AnyView {
+    switch page {
+    case .deviceDetail: return AnyView(deviceDetailPage)
+    case .account: return AnyView(accountPage)
+    case .general: return AnyView(generalPage)
+    case .sources: return AnyView(sourcesPage)
+    case .appearance: return AnyView(appearancePage)
+    case .privacy: return AnyView(privacyPage)
+    case .help: return AnyView(helpPage)
+    case .filters: return AnyView(filtersPage)
+    case .cardSelection: return AnyView(cardSelectionPage)
+    case .favoriteManagement: return AnyView(favoriteManagementPage)
+    case .pinManagement: return AnyView(pinManagementPage)
+    case .labelManagement: return AnyView(labelManagementPage)
+    case .labelMembers: return AnyView(labelMembersPage)
+    default: return AnyView(EmptyView())
+    }
+  }
+
+  private var settingsDivider: some View {
+    palette.line.frame(height: 0.65).accessibilityHidden(true)
+  }
+
+  private func settingsScreen<Content: View>(_ title: String, help: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 7) {
+        iconButton("chevron.left", "Back", action: returnPage)
+          .accessibilityIdentifier("contacts-settings-back")
+        Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+          .accessibilityAddTraits(.isHeader).accessibilityIdentifier("contacts-settings-title")
+        Spacer(minLength: 4)
+        if help { iconButton("questionmark.circle", "About & help") { openPage(.help) } }
+      }.padding(.horizontal, 8).background(palette.background)
+      settingsDivider
       ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          panelContents(item)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 15, content: content)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 14).padding(.top, 13).padding(.bottom, 20)
       }
-    }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(palette.paper.ignoresSafeArea()).foregroundStyle(palette.ink)
-      .presentationDetents([.medium, .large])
+    }.background(palette.background.ignoresSafeArea())
   }
 
-  private func panelHeader(_ item: HomePanel) -> some View {
-    let title = item == .profile ? "My Card" : item == .manage ? "Fix & Manage" : item.rawValue.capitalized
-    return HStack {
-      Text(title).font(.title2.weight(.semibold))
-      Spacer()
-      Button("Close") { panel = nil }.foregroundStyle(palette.blue)
+  private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(title.uppercased()).font(.caption).foregroundStyle(palette.subtle)
+        .accessibilityAddTraits(.isHeader)
+      VStack(alignment: .leading, spacing: 0, content: content)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.65).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.045), radius: 2, y: 1)
     }
   }
 
-  private func panelContents(_ item: HomePanel) -> AnyView {
-    switch item {
-    case .pickFavorite: return AnyView(favoritePicker)
-    case .labelMembers: return AnyView(labelMemberPicker)
-    case .labels: return AnyView(labelPicker)
-    case .profile: return AnyView(profilePicker)
-    case .groups: return AnyView(groupPicker)
-    case .filters: return AnyView(filterPicker)
-    default: return AnyView(settingsPicker)
+  private func settingsRowLabel(_ title: String, _ detail: String, icon: String, value: String?, actionable: Bool) -> some View {
+    HStack(alignment: .top, spacing: 8) {
+      if !icon.isEmpty {
+        Image(systemName: icon).font(.system(size: 15)).frame(width: 20)
+          .foregroundStyle(palette.ink).padding(.top, 2).accessibilityHidden(true)
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        if let value, !textSize.isAccessibilitySize {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.ink)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text(value).font(.subheadline).foregroundStyle(palette.subtle)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        } else {
+          Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+          if let value { Text(value).font(.subheadline).foregroundStyle(palette.blue) }
+        }
+        if !detail.isEmpty {
+          Text(detail).font(.caption).foregroundStyle(palette.subtle)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      if actionable { Image(systemName: "chevron.right").font(.caption2.weight(.medium)).foregroundStyle(palette.subtle).accessibilityHidden(true) }
+    }.padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+  }
+
+  @ViewBuilder private func settingsRow(_ title: String, _ detail: String, icon: String = "", value: String? = nil,
+                                        id: String, action: (() -> Void)? = nil) -> some View {
+    if let action {
+      Button(action: action) { settingsRowLabel(title, detail, icon: icon, value: value, actionable: true) }
+        .buttonStyle(.plain).accessibilityIdentifier(id)
+    } else {
+      settingsRowLabel(title, detail, icon: icon, value: value, actionable: false)
+        .accessibilityElement(children: .combine).accessibilityIdentifier(id)
     }
   }
 
-  private func pickerDescription(_ person: Person) -> String {
-    let identifier = String(person.id.uuidString.prefix(6))
-    return [person.name, Directory.listCaption(person), identifier].joined(separator: " · ")
+  private func unavailableSync(_ title: String, _ detail: String) -> some View {
+    HStack(alignment: .center, spacing: 10) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title).font(.subheadline.weight(.semibold))
+        Text(detail).font(.caption).foregroundStyle(palette.subtle)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      Toggle(title, isOn: .constant(false)).labelsHidden().disabled(true)
+        .accessibilityLabel(title + " unavailable")
+    }.padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: 44)
   }
 
-  private var favoritePicker: some View {
-    let rows = Directory.visible(book.people, "")
-    return ForEach(rows) { person in
-      let prefix = person.favorite ? "Remove " : "Add "
-      Button(prefix + pickerDescription(person)) {
-        var next = person
-        next.favorite.toggle()
-        if let updated = try? Directory.put(book.people, next) { _ = book.save(updated) }
+  private var appearanceLabel: String {
+    switch appearance {
+    case "light": return "Light"
+    case "dark": return "Dark"
+    default: return "System"
+    }
+  }
+
+  private var accountIdentityCard: some View {
+    VStack(alignment: .leading, spacing: 13) {
+      HStack(alignment: .top, spacing: 10) {
+        Image(systemName: "person.crop.circle").font(.system(size: 25, weight: .medium))
+          .foregroundStyle(palette.blue).frame(width: 37, height: 39)
+          .background(palette.selected, in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(myCard?.name ?? "Guest · Local Contacts").font(.subheadline.weight(.semibold))
+            .accessibilityIdentifier("contacts-account-local-identity")
+          Text("No account connected. Use Contacts privately on this device, with optional read-only access to device contacts.")
+            .font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 0)
+      }
+      Button { openPage(.cardSelection) } label: {
+        VStack(spacing: 3) {
+          Label(myCard == nil ? "Set up My Card" : "Manage My Card", systemImage: "person.text.rectangle")
+            .font(.subheadline.weight(.semibold))
+          Text("Choose your local personal contact").font(.caption)
+        }.frame(maxWidth: .infinity).padding(.vertical, 9).padding(.horizontal, 8)
+          .foregroundStyle(.white).background(Color(red: 0.11, green: 0.33, blue: 0.79), in: RoundedRectangle(cornerRadius: 9))
+      }.buttonStyle(.plain).accessibilityIdentifier("contacts-account-card-setup")
+      Text("GrapMail account linking is not available in Contacts.")
+        .font(.caption).foregroundStyle(palette.subtle).frame(maxWidth: .infinity, alignment: .center)
+    }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+      .background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+      .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.65).allowsHitTesting(false) }
+      .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+  }
+
+  private var accountContactSettings: some View {
+    settingsGroup("Contacts Settings") {
+      settingsRow("Contacts General Settings", "Default directory source and sort order", icon: "gearshape", value: "Preferences", id: "contacts-account-general") { openPage(.general) }
+      settingsDivider
+      settingsRow("Manage Contacts & Sources", "Grapsee local records and optional device access", icon: "person.crop.rectangle", value: "\(book.people.count) local", id: "contacts-account-sources") { openPage(.sources) }
+      settingsDivider
+      settingsRow("Appearance & Views", "Theme and system Dynamic Type", icon: "paintpalette", value: appearanceLabel, id: "contacts-account-appearance") { openPage(.appearance) }
+      settingsDivider
+      settingsRow("Groups & Labels", "Manage local labels and memberships", icon: "person.2", value: "\(groups.count) labels", id: "contacts-account-groups") { openPage(.labelManagement) }
+      settingsDivider
+      settingsRow("Favorites & Speed Dial", "Starred local contacts and pinned slots", icon: "star", value: "\(favorites.count) starred", id: "contacts-account-favorites") { openPage(.favoriteManagement) }
+      settingsDivider
+      settingsRow("Merge & Recently Deleted", "Review duplicates and recover deleted local contacts", icon: "briefcase", id: "contacts-account-tools") { openPage(.manage) }
+    }
+  }
+
+  private var accountCloudSettings: some View {
+    settingsGroup("Cloud Sync Preferences (Unavailable)") {
+      unavailableSync("Sync Contacts Data", "No cloud contacts service is connected")
+      settingsDivider
+      unavailableSync("Auto-Backup to Cloud", "Local snapshots and explicit exports only")
+      settingsDivider
+      settingsRow("Sync Frequency", "", value: "Unavailable", id: "contacts-account-sync-frequency")
+      settingsDivider
+      unavailableSync("Sync over Wi-Fi Only", "Cloud sync is not supported")
+    }
+  }
+
+  private var accountPrivacySettings: some View {
+    settingsGroup("Data & Privacy") {
+      settingsRow("Local-First Policy", "Contacts works offline without an account", value: "On device", id: "contacts-account-privacy") { openPage(.privacy) }
+      settingsDivider
+      settingsRow("Export & Backup", "Manage protected snapshots and save contact files", value: "Local files", id: "contacts-account-backup") { openPage(.backup) }
+    }
+  }
+
+  private var accountPage: some View {
+    settingsScreen("Account & Settings", help: true) {
+      accountIdentityCard
+      accountContactSettings
+      accountCloudSettings
+      accountPrivacySettings
+      Label("Local-First Privacy · Contacts data stays on this device. Device access and file exports are optional.", systemImage: "checkmark.shield")
+        .font(.caption).foregroundStyle(palette.subtle).padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 9))
+        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.line, lineWidth: 0.65).allowsHitTesting(false) }
+    }
+  }
+
+  private var generalPage: some View {
+    settingsScreen("Contacts General Settings") {
+      settingsGroup("Directory defaults") {
+        settingsRow("All sources", "Show local and any explicitly connected device entries", icon: defaultSource != "local" ? "checkmark.circle.fill" : "circle", value: defaultSource != "local" ? "Selected" : nil, id: "contacts-default-all") {
+          defaultSource = "all"; applyDefaultSource()
+        }
+        settingsDivider
+        settingsRow("Grapsee local", "Only records stored in this app", icon: defaultSource == "local" ? "checkmark.circle.fill" : "circle", value: defaultSource == "local" ? "Selected" : nil, id: "contacts-default-local") {
+          defaultSource = "local"; applyDefaultSource()
+        }
+      }
+      settingsGroup("Sort order") {
+        settingsRow("A–Z", "Names ascending", icon: !descending ? "checkmark.circle.fill" : "circle", id: "contacts-sort-ascending") { descending = false }
+        settingsDivider
+        settingsRow("Z–A", "Names descending", icon: descending ? "checkmark.circle.fill" : "circle", id: "contacts-sort-descending") { descending = true }
+      }
+      settingsGroup("Your address book") {
+        settingsRow("My Card", "Your local personal contact", icon: "person.crop.circle", id: "contacts-general-card") { openPage(.card) }
+        settingsDivider
+        settingsRow("Add local contact", "Create a new record on this device", icon: "plus", id: "contacts-general-add") { draft = DraftRoute(person: Person(), isNew: true) }
       }
     }
   }
 
-  private var labelMemberPicker: some View {
-    let rows = Directory.visible(book.people, "")
-    return VStack(alignment: .leading, spacing: 12) {
-      Text(selectedGroup).font(.headline)
-      ForEach(rows) { person in
-        let assigned = (person.labels ?? []).contains(selectedGroup)
-        let prefix = assigned ? "Remove " : "Add "
-        Button(prefix + pickerDescription(person)) {
-          var next = person
-          let old = next.labels ?? []
-          next.labels = assigned ? old.filter { $0 != selectedGroup } : old + [selectedGroup]
-          if let updated = try? Directory.put(book.people, next) { _ = book.save(updated) }
+  private var sourcesPage: some View {
+    settingsScreen("Manage Contacts & Sources") {
+      settingsGroup("Grapsee local") {
+        settingsRow("Local address book", "Stored separately; all editing and recovery apply to these records", icon: "iphone", value: "\(book.people.count) contacts", id: "contacts-sources-local")
+      }
+      settingsGroup("Device contacts · read only") {
+        settingsRow("Access status", device.status, icon: "lock.shield", value: "\(device.people.count) visible", id: "contacts-sources-status")
+        settingsDivider
+        if device.connected {
+          settingsRow("Refresh device contacts", "Read the currently authorized contacts again", icon: "arrow.clockwise", id: "contacts-sources-refresh") { device.refresh() }
+          settingsDivider
+        }
+        if device.hasOptIn || device.requesting {
+          settingsRow("Disconnect device contacts", "Clear the app's temporary device snapshot", icon: "link.badge.plus", id: "contacts-sources-disconnect") {
+            closeDeviceDetails(); device.disconnect(); source = .all; filter = .all
+          }
+        } else {
+          settingsRow("Connect device contacts", "Optional iOS contacts permission. Limited access is supported.", icon: "person.badge.plus", id: "contacts-sources-connect") { device.connect() }
+        }
+        settingsDivider
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+          settingsRow("iPhone permission settings", "Change or revoke Contacts access in iOS Settings", icon: "gearshape", id: "contacts-sources-permissions") { openURL(url) }
+        }
+      }
+      settingsGroup("Source privacy") {
+        settingsRow("No automatic copying", "Device data is read-only, kept in memory while active, and never copied, merged, edited or synced.", icon: "checkmark.shield", id: "contacts-source-privacy")
+      }
+    }
+  }
+
+  private var appearancePage: some View {
+    settingsScreen("Appearance & Views") {
+      settingsGroup("Theme") {
+        settingsRow("System", "Follow iPhone appearance", icon: appearance == "system" ? "checkmark.circle.fill" : "circle", value: appearance == "system" ? "Selected" : nil, id: "contacts-theme-system") { appearance = "system" }
+        settingsDivider
+        settingsRow("Light", "Warm paper and cobalt accents", icon: appearance == "light" ? "checkmark.circle.fill" : "circle", value: appearance == "light" ? "Selected" : nil, id: "contacts-theme-light") { appearance = "light" }
+        settingsDivider
+        settingsRow("Dark", "Cool charcoal and blue accents", icon: appearance == "dark" ? "checkmark.circle.fill" : "circle", value: appearance == "dark" ? "Selected" : nil, id: "contacts-theme-dark") { appearance = "dark" }
+      }
+      settingsGroup("Accessibility") {
+        settingsRow("Text size", "Contacts follows your iPhone Dynamic Type setting. Larger sizes reflow text and controls.", icon: "textformat.size", id: "contacts-text-size")
+        settingsDivider
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+          settingsRow("Open iPhone settings", "Manage system preferences", icon: "gearshape", id: "contacts-appearance-system") { openURL(url) }
         }
       }
     }
   }
 
-  private var labelPicker: some View {
-    ForEach(groups, id: \.self) { group in
-      Button(group) { selectedGroup = group; panel = .labelMembers }
-    }
-  }
-
-  private var profilePicker: some View {
-    let rows = Directory.visible(book.people, "")
-    return VStack(alignment: .leading, spacing: 12) {
-      Text("Choose which Grapsee local contact represents you. This is not your system contact card.").foregroundStyle(palette.subtle)
-      if let myCard {
-        Button("Remove My Card selection") { personalCard = "" }.foregroundStyle(palette.blue)
-        Text(myCard.name).font(.headline)
+  private var privacyPage: some View {
+    settingsScreen("Local-First Policy") {
+      settingsGroup("Your contacts") {
+        settingsRow("Offline by design", "No Grapsee sign-in or connection is required. No cloud sync or telemetry for your address book.", icon: "lock.shield", id: "contacts-privacy-offline")
+        settingsDivider
+        settingsRow("Local storage", "Grapsee records and protected snapshots remain in the app. Removing the app may remove this data.", icon: "iphone", id: "contacts-privacy-storage")
+        settingsDivider
+        settingsRow("Device contacts", "Only contacts permitted by iOS are shown while the app is active. They are never imported automatically.", icon: "person.crop.rectangle", id: "contacts-privacy-device") { openPage(.sources) }
       }
-      ForEach(rows) { person in
-        Button(pickerDescription(person)) { personalCard = person.id.uuidString; panel = nil }.foregroundStyle(palette.blue)
-      }
-      if book.people.isEmpty {
-        Button("Create a local contact") { panel = nil; draft = DraftRoute(person: Person(), isNew: true) }
+      settingsGroup("Manage data") {
+        settingsRow("Export & Backup", "Export independent JSON files for restoration. Files you save are handled by your chosen destination.", icon: "square.and.arrow.up", id: "contacts-privacy-backup") { openPage(.backup) }
+        settingsDivider
+        settingsRow("Recently Deleted", "Restore local contacts before their 30-day expiry or explicitly erase entries", icon: "trash", id: "contacts-privacy-deleted") { openPage(.deleted) }
+        settingsDivider
+        settingsRow("Clear recent searches", "Searches are held in memory only; clears the current search and recents.", icon: "clock.arrow.circlepath", id: "contacts-privacy-clear-search") {
+          query = ""; recentSearches = []; book.message = "Recent searches cleared."
+        }
       }
     }
   }
 
-  private var groupPicker: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if groups.isEmpty { Text("No device groups are available.").foregroundStyle(palette.subtle) }
-      ForEach(groups, id: \.self) { group in
-        Button(group) { filter = .group(group); panel = nil }.foregroundStyle(palette.blue)
+  private var helpPage: some View {
+    settingsScreen("About & Help") {
+      settingsGroup("Grapsee Contacts") {
+        settingsRow("Local contacts", "Create and organize contacts without an account. Device access is optional and read-only.", icon: "info.circle", id: "contacts-help-local")
+        settingsDivider
+        settingsRow("Account connection", "GrapMail linking and cloud sync are not configured in this app.", icon: "person.crop.circle", id: "contacts-help-account")
+        settingsDivider
+        settingsRow("Privacy & backups", "Review where contacts are stored and how to export them", icon: "lock.shield", id: "contacts-help-privacy") { openPage(.privacy) }
       }
-      Button("Unlabeled") { filter = .unlabeled; panel = nil }.foregroundStyle(palette.blue)
-    }
-  }
-
-  private var filterPicker: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Button(descending ? "Sort A to Z" : "Sort Z to A") { descending.toggle(); panel = nil }
-      Button("Show all contacts") { filter = .all; scope = .all; panel = nil }
-      Button("Show favorites") { if page == .search { scope = .favorites } else { filter = .favorites }; panel = nil }
-      ForEach(ContactSource.allCases, id: \.self) { item in
-        Button(item.rawValue) { source = item; filter = .all; panel = nil }
+      if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+        Text("Grapsee Contacts · Version " + version).font(.caption).foregroundStyle(palette.subtle)
+          .frame(maxWidth: .infinity, alignment: .center)
       }
     }
   }
 
-  private var settingsPicker: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Button("My Card") { panel = nil; navigate(.card) }
-      Button("Groups & Labels") { panel = nil; navigate(.groups) }
-      Button("Import, Export & Backup") { panel = nil; navigate(.backup) }
-      Button("Recently Deleted") { panel = nil; navigate(.deleted) }
-      Text(device.status).font(.subheadline).foregroundStyle(palette.subtle)
-      Text("Grapsee contacts are stored separately. Connecting device contacts shows shared entries read-only; no entries are copied, merged, edited or synced.").foregroundStyle(palette.subtle)
-      if device.connected { Button("Refresh device contacts") { device.refresh() } }
-      if device.hasOptIn || device.requesting {
-        Button("Disconnect device contacts") { deviceSelection = nil; device.disconnect(); source = .all; filter = .all }
-      } else { Button("Connect device contacts") { device.connect() } }
-      if let url = URL(string: UIApplication.openSettingsURLString) {
-        Button("iPhone permission settings") { openURL(url) }
+  private var filtersPage: some View {
+    settingsScreen("Search Filters") {
+      settingsGroup("Sort order") {
+        settingsRow("Sort A–Z", "Names ascending", icon: !descending ? "checkmark.circle.fill" : "circle", id: "contacts-filter-sort-az") { descending = false }
+        settingsDivider
+        settingsRow("Sort Z–A", "Names descending", icon: descending ? "checkmark.circle.fill" : "circle", id: "contacts-filter-sort-za") { descending = true }
       }
-      Button("Add local contact") { panel = nil; draft = DraftRoute(person: Person(), isNew: true) }
+      settingsGroup("Contact sources") {
+        ForEach(ContactSource.allCases, id: \.self) { item in
+          settingsRow(item.rawValue, item == .device ? "Only explicitly authorized device entries" : "Directory source", icon: source == item ? "checkmark.circle.fill" : "circle", id: "contacts-filter-source-" + item.rawValue) { source = item; filter = .all }
+        }
+      }
+      settingsGroup("Show contacts") {
+        settingsRow("All contacts", "Include matching records from the selected source", icon: "person.2", id: "contacts-filter-all") { filter = .all; scope = .all }
+        settingsDivider
+        settingsRow("Favorites", "Include starred local contacts", icon: "star", id: "contacts-filter-favorites") { if pageTrail.last == .search { scope = .favorites } else { filter = .favorites } }
+      }
+      Button("Done", action: returnPage).buttonStyle(.borderedProminent).frame(maxWidth: .infinity, alignment: .trailing)
     }
   }
+
+  private var managementSearch: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "magnifyingglass").foregroundStyle(palette.subtle)
+      TextField("Search local contacts", text: $managementQuery).accessibilityIdentifier("contacts-management-search")
+    }.padding(12).background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
+      .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.line, lineWidth: 0.65).allowsHitTesting(false) }
+  }
+
+  private var managedPeople: [Person] { Directory.visible(book.people, managementQuery) }
+
+  private func pickerDescription(_ person: Person) -> String {
+    let identifier = String(person.id.uuidString.prefix(6))
+    return [Directory.listCaption(person), identifier].joined(separator: " · ")
+  }
+
+  private var cardSelectionPage: some View {
+    settingsScreen("Choose My Card") {
+      settingsGroup("Selected profile") {
+        settingsRow(myCard?.name ?? "Guest", "Local contact only, not your iPhone system card", icon: "person.crop.circle", id: "contacts-card-current")
+        if myCard != nil {
+          settingsDivider
+          settingsRow("Remove My Card selection", "Keep the original local contact", icon: "person.crop.circle.badge.minus", id: "contacts-card-remove") { personalCard = "" }
+        }
+      }
+      managementSearch
+      settingsGroup("Local contacts") {
+        if managedPeople.isEmpty { settingsRow("No matching local contacts", "Create a local record below", id: "contacts-card-empty") }
+        ForEach(managedPeople) { person in
+          settingsRow(person.name, pickerDescription(person), icon: person.id.uuidString == personalCard ? "checkmark.circle.fill" : "person.crop.circle", id: "contacts-card-select-" + person.id.uuidString) { personalCard = person.id.uuidString; returnPage() }
+          settingsDivider
+        }
+        settingsRow("Create local contact", "Create a record and select it as My Card", icon: "plus", id: "contacts-card-create") {
+          creatingMyCard = true; draft = DraftRoute(person: Person(), isNew: true)
+        }
+      }
+    }
+  }
+
+  private var favoriteManagementPage: some View {
+    settingsScreen("Manage Favorites") {
+      settingsGroup("Speed Dial") {
+        settingsRow("Pinned contacts", "\(pinned.count) of 6 slots in use", icon: "star.fill", id: "contacts-favorites-pins") { openPage(.pinManagement) }
+      }
+      managementSearch
+      settingsGroup("Local contacts") {
+        if managedPeople.isEmpty { settingsRow("No local contacts", "Add a local contact first", id: "contacts-favorites-empty") }
+        ForEach(managedPeople) { person in
+          settingsRow(person.name, pickerDescription(person), icon: person.favorite ? "star.fill" : "star", value: person.favorite ? "Starred" : nil, id: "contacts-favorite-select-" + person.id.uuidString) {
+            var next = person; next.favorite.toggle()
+            if let rows = try? Directory.put(book.people, next) { _ = book.save(rows) }
+          }
+          settingsDivider
+        }
+      }
+    }
+  }
+
+  private func movePin(_ id: String, direction: Int) {
+    var keys = pinned.map(\.id)
+    guard let index = keys.firstIndex(of: id), keys.indices.contains(index + direction) else { return }
+    keys.swapAt(index, index + direction)
+    pinStorage = keys.joined(separator: ",")
+  }
+
+  private var pinManagementPage: some View {
+    settingsScreen("Manage Speed Dial") {
+      settingsGroup("Pinned slots (\(pinned.count)/6)") {
+        if pinned.isEmpty { settingsRow("No pinned favorites", "Tap a favorite below to pin it", id: "contacts-pins-empty") }
+        ForEach(Array(pinned.enumerated()), id: \.offset) { item in
+          VStack(alignment: .leading, spacing: 3) {
+            settingsRow(item.element.name, "Slot \(item.offset + 1) · Tap to unpin", icon: "star.fill", id: "contacts-pin-remove-" + item.element.id) { togglePin(item.element) }
+            HStack {
+              Button { movePin(item.element.id, direction: -1) } label: { Label("Move up", systemImage: "arrow.up").font(.caption) }
+                .disabled(item.offset == 0)
+              Spacer()
+              Button { movePin(item.element.id, direction: 1) } label: { Label("Move down", systemImage: "arrow.down").font(.caption) }
+                .disabled(item.offset == pinned.count - 1)
+            }.padding(.horizontal, 12).padding(.bottom, 8)
+          }
+          settingsDivider
+        }
+      }
+      settingsGroup("Starred contacts") {
+        ForEach(favorites.filter { favorite in !pinned.contains { $0.id == favorite.id } }) { row in
+          settingsRow(row.name, row.local.map(pickerDescription) ?? "", icon: "plus.circle", id: "contacts-pin-add-" + row.id) { togglePin(row) }
+          settingsDivider
+        }
+      }
+    }
+  }
+
+  private var labelManagementPage: some View {
+    settingsScreen("Manage Labels") {
+      settingsGroup("Grapsee local labels") {
+        if groups.isEmpty { settingsRow("No local labels", "Create a label to organize your contacts", id: "contacts-label-empty") }
+        ForEach(groups, id: \.self) { name in
+          let count = book.people.filter { ($0.labels ?? []).contains(name) }.count
+          settingsRow(name, "\(count) local members", icon: "tag", id: "contacts-label-" + name) {
+            selectedGroup = name; openPage(.labelMembers)
+          }
+          settingsDivider
+        }
+        settingsRow("Create New Label", "Organize local contacts into lists", icon: "plus", id: "contacts-label-create") { groupName = ""; newLabel = true }
+      }
+      if !deviceGroups.isEmpty {
+        settingsGroup("Device labels · read only") {
+          ForEach(deviceGroups, id: \.self) { name in
+            settingsRow(name, "Device group; edits are not supported", icon: "tag", id: "contacts-device-label-" + name)
+            settingsDivider
+          }
+        }
+      }
+    }
+  }
+
+  private var labelMembersPage: some View {
+    settingsScreen(selectedGroup.isEmpty ? "Label Members" : selectedGroup) {
+      settingsGroup("Label settings") {
+        settingsRow("Rename label", "Change the name for active local contacts", icon: "pencil", id: "contacts-label-rename") { groupName = selectedGroup; renameLabel = true }
+        settingsDivider
+        settingsRow("Remove label", "Remove membership, not the contacts themselves", icon: "trash", id: "contacts-label-remove") { removeLabel = true }
+      }
+      managementSearch
+      settingsGroup("Local members") {
+        if managedPeople.isEmpty { settingsRow("No matching contacts", "Search or add a local contact", id: "contacts-label-members-empty") }
+        ForEach(managedPeople) { person in
+          let assigned = (person.labels ?? []).contains(selectedGroup)
+          settingsRow(person.name, pickerDescription(person), icon: assigned ? "checkmark.circle.fill" : "circle", value: assigned ? "Member" : nil, id: "contacts-label-member-" + person.id.uuidString) {
+            var next = person
+            let old = next.labels ?? []
+            next.labels = assigned ? old.filter { $0 != selectedGroup } : old + [selectedGroup]
+            if let rows = try? Directory.put(book.people, next) { _ = book.save(rows) }
+          }
+          settingsDivider
+        }
+      }
+    }
+  }
+
+  private func updateLabel(to replacement: String?) {
+    let old = selectedGroup
+    if let replacement {
+      if replacement == old { return }
+      guard !replacement.isEmpty, replacement.utf16.count <= 80, !groups.contains(replacement) else {
+        book.message = "Use a unique label name of up to 80 characters."; return
+      }
+    }
+    guard !old.isEmpty, groups.contains(old) else { return }
+    let rows = book.people.map { person -> Person in
+      guard (person.labels ?? []).contains(old) else { return person }
+      var updated = person
+      updated.labels = (person.labels ?? []).compactMap { $0 == old ? replacement : $0 }
+      return updated
+    }
+    var labels = book.labels.filter { $0 != old }
+    if let replacement, !labels.contains(replacement) { labels.append(replacement) }
+    if book.save(rows, labels: labels) {
+      if let replacement { selectedGroup = replacement }
+      else { returnPage() }
+    }
+  }
+
+  @ViewBuilder private var deviceDetailPage: some View {
+    if let row = deviceSelection, device.permits(row.id) {
+      DeviceDetails(row: row, palette: palette, canAct: { device.permits(row.id) }, onBack: closeDeviceDetails)
+    } else {
+      settingsScreen("Device contact") {
+        settingsGroup("Unavailable") {
+          settingsRow("Device access changed", "Return to Contacts and choose an available record.", icon: "lock", id: "contacts-device-detail-unavailable")
+        }
+      }
+    }
+  }
+
 
 }
 private struct DeviceDetails: View {
   let row: DevicePerson
   let palette: HomePalette
   let canAct: () -> Bool
-  @Environment(\.dismiss) var dismiss
+  let onBack: () -> Void
   @Environment(\.openURL) var openURL
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       HStack {
         Text(row.name).font(.title.weight(.semibold))
         Spacer()
-        Button("Close") { dismiss() }
+        Button("Back") { onBack() }
       }
       Text("Device contact · read only").foregroundStyle(palette.subtle)
       ScrollView {
@@ -1441,8 +1863,8 @@ private struct DeviceDetails: View {
           ForEach(Array(row.numbers.enumerated()), id: \.offset) { item in
             Text(item.element).textSelection(.enabled)
             if let number = Person(phone: item.element).dialDigits {
-              Button("Open phone app") { if canAct(), let url = URL(string: "tel:" + number) { openURL(url) } else { dismiss() } }
-              Button("Compose message") { if canAct(), let url = URL(string: "sms:" + number) { openURL(url) } else { dismiss() } }
+              Button("Open phone app") { if canAct(), let url = URL(string: "tel:" + number) { openURL(url) } else { onBack() } }
+              Button("Compose message") { if canAct(), let url = URL(string: "sms:" + number) { openURL(url) } else { onBack() } }
             }
           }
           ForEach(Array(row.emails.enumerated()), id: \.offset) { item in
@@ -1450,7 +1872,7 @@ private struct DeviceDetails: View {
             if let email = Person(email: item.element).mailAddress {
               Button("Compose email") {
                 var c = URLComponents(); c.scheme = "mailto"; c.path = email
-                if canAct(), let url = c.url { openURL(url) } else { dismiss() }
+                if canAct(), let url = c.url { openURL(url) } else { onBack() }
               }
             }
           }

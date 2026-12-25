@@ -8,7 +8,12 @@ assert {p.get(a+"name") for p in M.findall("uses-permission")} == {"android.perm
 home=(r/"android/app/src/main/java/com/grapsee/contacts/ContactsHome.kt").read_text()
 provider=(r/"android/app/src/main/java/com/grapsee/contacts/DeviceContacts.kt").read_text()
 voice=(r/"android/app/src/main/java/com/grapsee/contacts/OnDeviceVoice.kt").read_text()
-assert "RequestPermission" in home and "READ_CONTACTS" in home and "ACTION_INSERT" in home and "ACTION_DIAL" in home
+main=(r/"android/app/src/main/java/com/grapsee/contacts/MainActivity.kt").read_text()
+account=(r/"android/app/src/main/java/com/grapsee/contacts/ContactsAccountPage.kt").read_text()
+assert "RequestPermission" in main and "sourceGrant.launch(android.Manifest.permission.READ_CONTACTS)" in main
+assert "ContactsAccountPage(" in main and "contacts-avatar" in home and 'navigate("account")' in home
+assert "ACTION_INSERT" in home and "ACTION_DIAL" in home
+assert "Choose My Card" in account and "Contact Sources & Access" in account and "Appearance & Accessibility" in account
 assert "resolver.query(" in provider and not any(f"resolver.{operation}(" in provider for operation in ["insert", "update", "delete", "applyBatch"])
 assert "createOnDeviceSpeechRecognizer" in voice and "createSpeechRecognizer(" not in voice and "RECORD_AUDIO" in voice
 assert M.find("application").get(a+"allowBackup")=="false"
