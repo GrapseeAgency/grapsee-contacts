@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.ContentResolver
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
@@ -26,6 +27,9 @@ internal data class DevicePerson(
     val photo: Uri?,
     val phones: List<String>,
     val groups: Set<String>,
+    val emails: List<String> = emptyList(),
+    val phoneLabels: Map<String,String> = emptyMap(),
+    val emailLabels: Map<String,String> = emptyMap(),
 )
 internal data class DeviceDirectory(val people: List<DevicePerson> = emptyList())
 
@@ -35,7 +39,7 @@ internal object AndroidContacts {
     private val D = ContactsContract.Data.CONTENT_URI
     private val G = ContactsContract.Groups.CONTENT_URI
 
-    fun read(resolver: ContentResolver): DeviceDirectory {
+    fun read(resolver: ContentResolver, resources: Resources): DeviceDirectory {
         data class Row(
             val contact: Contact,
             val lookup: Uri,
@@ -43,7 +47,15 @@ internal object AndroidContacts {
             val phones: MutableList<String> = mutableListOf(),
             val labels: MutableSet<String> = mutableSetOf(),
             var organization: String = "",
-            var email: String = "",
+            val emails: MutableList<String> = mutableListOf(),
+            val phoneLabels: MutableMap<String,String> = linkedMapOf(),
+            val emailLabels: MutableMap<String,String> = linkedMapOf(),
+            var title: String = "",
+            var department: String = "",
+            var birthday: String = "",
+            var website: String = "",
+            var address: String = "",
+            var note: String = "",
         )
         val rows = linkedMapOf<Long, Row>()
         val names = arrayOf("_id", "lookup", "display_name", "starred", "photo_thumb_uri")
@@ -69,23 +81,44 @@ internal object AndroidContacts {
             CommonDataKinds.Email.CONTENT_ITEM_TYPE,
             CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
             CommonDataKinds.GroupMembership.CONTENT_ITEM_TYPE,
+            CommonDataKinds.Note.CONTENT_ITEM_TYPE,
+            CommonDataKinds.Event.CONTENT_ITEM_TYPE,
+            CommonDataKinds.Website.CONTENT_ITEM_TYPE,
+            CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE,
         )
-        resolver.query(D, arrayOf("contact_id", "mimetype", "data1", "is_super_primary", "is_primary"),
-            "mimetype IN (?,?,?,?)", types, "is_super_primary DESC,is_primary DESC,_id ASC")?.use { cursor ->
+        resolver.query(D, arrayOf("contact_id", "mimetype", "data1", "data2", "data3", "data4", "data5"),
+            "mimetype IN (" + types.joinToString(",") { "?" } + ")", types, "is_super_primary DESC,is_primary DESC,_id ASC")?.use { cursor ->
             while (cursor.moveToNext()) {
                 val row = rows[cursor.getLong(0)] ?: continue
                 val value = cursor.getString(2)?.takeIf { it.isNotBlank() } ?: continue
                 when (cursor.getString(1)) {
-                    types[0] -> if (value !in row.phones) row.phones.add(value)
-                    types[1] -> if (row.email.isEmpty()) row.email = value
-                    types[2] -> if (row.organization.isEmpty()) row.organization = value
+                    types[0] -> if (value !in row.phones) {
+                        row.phones.add(value)
+                        row.phoneLabels[value] = CommonDataKinds.Phone.getTypeLabel(resources,cursor.getInt(3),cursor.getString(4)).toString()
+                    }
+                    types[1] -> if (value !in row.emails) {
+                        row.emails.add(value)
+                        row.emailLabels[value] = CommonDataKinds.Email.getTypeLabel(resources,cursor.getInt(3),cursor.getString(4)).toString()
+                    }
+                    types[2] -> if (row.organization.isEmpty()) {
+                        row.organization = value
+                        row.title=cursor.getString(5).orEmpty()
+                        row.department=cursor.getString(6).orEmpty()
+                    }
                     types[3] -> value.toLongOrNull()?.let(groupNames::get)?.let(row.labels::add)
+                    types[4] -> if(row.note.isEmpty()) row.note=value
+                    types[5] -> if(row.birthday.isEmpty() && cursor.getInt(3)==CommonDataKinds.Event.TYPE_BIRTHDAY) row.birthday=value
+                    types[6] -> if(row.website.isEmpty()) row.website=value
+                    types[7] -> if(row.address.isEmpty()) row.address=value
                 }
             }
         } ?: error("Contact details unavailable")
         return DeviceDirectory(rows.values.map { row ->
             DevicePerson(row.contact.copy(phone = row.phones.firstOrNull().orEmpty(), organization = row.organization,
-                email = row.email), row.lookup, row.photo, row.phones.toList(), row.labels.toSet())
+                email = row.emails.firstOrNull().orEmpty(), note=row.note,title=row.title,department=row.department,
+                birthday=row.birthday,website=row.website,address=row.address,secondaryPhone=row.phones.getOrNull(1).orEmpty(),
+                secondaryEmail=row.emails.getOrNull(1).orEmpty()), row.lookup, row.photo, row.phones.toList(), row.labels.toSet(),
+                row.emails.toList(), row.phoneLabels.toMap(), row.emailLabels.toMap())
         })
     }
 
@@ -129,6 +162,7 @@ internal class DeviceContactsState(private val app: Application, private val sco
         prefs.edit().putBoolean("device", false).remove("device-card").apply()
         clear()
     }
+    fun clearLocalCardIf(ids:Set<String>){if(localCard?.let{it in ids}==true){localCard=null;prefs.edit().remove("local-card").apply()}}
     fun setCard(id: String?) {
         // Persist a user-chosen identifier only, never a copy of provider contact data.
         if (enabled) {
@@ -181,7 +215,7 @@ internal class DeviceContactsState(private val app: Application, private val sco
         job = scope.launch {
             try {
                 delay(120) // Coalesce bursts of provider invalidations.
-                val result = withContext(Dispatchers.IO) { AndroidContacts.read(app.contentResolver) }
+                val result = withContext(Dispatchers.IO) { AndroidContacts.read(app.contentResolver, app.resources) }
                 if (current == generation && foreground && enabled && hasPermission()) directory = result
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

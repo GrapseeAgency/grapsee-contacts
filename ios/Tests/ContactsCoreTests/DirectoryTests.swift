@@ -141,4 +141,17 @@ final class DirectoryTests: XCTestCase {
       XCTAssertEqual(try Data(contentsOf: s.url), data)
     }
   }
+  func testLocalMergeRequiresSharedContactDetail() {
+    let first = Person(name: "Synthetic Same", phone: "12025550142", note: "One")
+    let unrelated = Person(name: "Synthetic Same", phone: "12025550143")
+    XCTAssertNil(LocalMaintenance.merge([first, unrelated]))
+    var matching = Person(name: first.name, phone: first.phone, email: "example@example.invalid")
+    matching.labels = ["Example"]
+    let merged = LocalMaintenance.merge([first, matching])
+    XCTAssertEqual(merged?.phone, first.phone)
+    XCTAssertEqual(merged?.email, matching.email)
+    XCTAssertEqual(merged?.note, first.note)
+    XCTAssertEqual(merged?.labels, matching.labels)
+  }
+
 }

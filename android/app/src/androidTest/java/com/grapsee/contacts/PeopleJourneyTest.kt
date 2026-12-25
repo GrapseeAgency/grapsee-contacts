@@ -23,15 +23,16 @@ class PeopleJourneyTest {
         ui.onNodeWithText("Name").performTextInput(name)
         ui.onNodeWithText("Organization").performTextInput("Example Studio")
         ui.onNodeWithText("Save").performClick()
-        await("Add to favorites")
-        ui.onNodeWithText("Add to favorites").performClick()
-        await("Favorited")
-        ui.onNodeWithText("People").performClick()
+        ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("Add to favorites").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithContentDescription("Add to favorites").performClick()
+        ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("Favorited").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithContentDescription("People").performClick()
         ui.onNodeWithTag("filter-Favorites").performClick()
-        ui.onNodeWithContentDescription("Search contacts").performTextInput(name)
-        ui.onNodeWithTag("contacts-list").performScrollToNode(hasText(name) and !hasSetTextAction())
+        ui.onNodeWithContentDescription("Search contacts").performClick()
+        ui.onNodeWithTag("contact-search").performTextInput(name)
+        ui.onNodeWithTag("contact-search-results").performScrollToNode(hasText(name) and !hasSetTextAction())
         ui.onNode(hasText(name) and !hasSetTextAction()).performClick()
-        ui.onNodeWithText("Edit").performClick()
+        ui.onNodeWithContentDescription("Edit").performClick()
         ui.onNodeWithText("Organization").performTextReplacement("Example Desk")
         ui.onNodeWithText("Save").performClick()
         await("Delete contact")
@@ -40,7 +41,7 @@ class PeopleJourneyTest {
         ui.onNodeWithText("Keep contact").performClick()
         ui.onNodeWithText("Delete contact").performScrollTo().performClick()
         ui.onNodeWithText("Delete", substring = false).performClick()
-        await("No matches")
+        await("MATCHING CONTACTS (0)")
     }
 
     @Test
@@ -59,7 +60,7 @@ class PeopleJourneyTest {
             ui.onNodeWithText("Phone").performTextInput(number)
             ui.onNodeWithText("Save").performClick()
             await(number)
-            ui.onNodeWithText("People").performClick()
+            ui.onNodeWithContentDescription("People").performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Search contacts").fetchSemanticsNodes().isNotEmpty() }
         }
 

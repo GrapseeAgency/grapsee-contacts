@@ -6,9 +6,9 @@ A native, local address book for the people you choose to keep close. Add a name
 
 ## Try the first minute
 
-Open **Contacts** and tap the plus button (**Add person**). A name is all you need. Organization, phone, email and a private note are optional. Save, mark the person as a favorite and return to **Contacts → Favorites**. To remove a record, open the person, choose **Delete contact**, then confirm.
+Open **Contacts** and tap the plus button (**Add person**). A name is all you need. Organization, phone, email and a private note are optional. Save, mark the person as a favorite and return to **Contacts → Favorites**. To remove a record, open the person, choose **Delete contact**, then confirm. Private deleted contacts go to Recently Deleted for 30 days, with explicit restore and permanent deletion controls.
 
-Search matches names, organizations, emails and phone numbers, including common phone-number formatting. Notes stay out of search. People with the same name remain separate records.
+Search, favorite filters, pinned speed dial and local labels use real records. My Card shares only selected contact fields. Private import/export, local contact-field backup and duplicate review require explicit user actions. Cloud sync, SIM migration, call records and direct system contact writes are not implemented. Search matches names, organizations, emails and phone numbers, including common phone-number formatting. Notes stay out of search. People with the same name remain separate records.
 
 - **Android:** [build and run the Compose app](docs/build.md#android).
 - **iOS:** [build and run the SwiftUI app](docs/build.md#ios).

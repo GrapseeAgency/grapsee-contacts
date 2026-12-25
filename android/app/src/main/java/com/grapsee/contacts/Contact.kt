@@ -12,6 +12,13 @@ data class Contact(
     val email: String = "",
     val note: String = "",
     val favorite: Boolean = false,
+    val title: String = "",
+    val department: String = "",
+    val birthday: String = "",
+    val website: String = "",
+    val address: String = "",
+    val secondaryPhone: String = "",
+    val secondaryEmail: String = "",
 ) {
     fun clean() =
         copy(
@@ -20,6 +27,8 @@ data class Contact(
             phone = phone.trim(),
             email = email.trim(),
             note = note.trim(),
+            title = title.trim(), department = department.trim(), birthday = birthday.trim(),
+            website = website.trim(), address = address.trim(), secondaryPhone = secondaryPhone.trim(), secondaryEmail = secondaryEmail.trim(),
         )
 
     fun problem(): String? =
@@ -29,7 +38,8 @@ data class Contact(
                 organization.length > 160 ||
                 phone.length > 80 ||
                 email.length > 254 ||
-                note.length > 2000 -> "One field is too long. Shorten it and try again."
+                note.length > 2000 || title.length > 160 || department.length > 160 || birthday.length > 80 ||
+                website.length > 500 || address.length > 500 || secondaryPhone.length > 80 || secondaryEmail.length > 254 -> "One field is too long. Shorten it and try again."
             else -> null
         }
 

@@ -12,6 +12,10 @@ assert "RequestPermission" in home and "READ_CONTACTS" in home and "ACTION_INSER
 assert "resolver.query(" in provider and not any(f"resolver.{operation}(" in provider for operation in ["insert", "update", "delete", "applyBatch"])
 assert "createOnDeviceSpeechRecognizer" in voice and "createSpeechRecognizer(" not in voice and "RECORD_AUDIO" in voice
 assert M.find("application").get(a+"allowBackup")=="false"
+provider_decl=M.find("application/provider")
+assert provider_decl.get(a+"exported")=="false" and provider_decl.get(a+"grantUriPermissions")=="true"
+paths=ET.parse(r/"android/app/src/main/res/xml/contact_share_paths.xml")
+assert [(child.tag,child.get("path")) for child in paths.getroot()]==[("cache-path","contact-share/")]
 assert M.find("application/activity/intent-filter/action").get(a+"name")=="android.intent.action.MAIN"
 assert "ACTION_DIAL" in (r/"android/app/src/main/java/com/grapsee/contacts/MainActivity.kt").read_text()
 assert "ACTION_CALL" not in (r/"android/app/src/main/java/com/grapsee/contacts/MainActivity.kt").read_text()

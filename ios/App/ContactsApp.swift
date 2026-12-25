@@ -1,9 +1,14 @@
 import SwiftUI
 import Contacts
 import UIKit
+import UniformTypeIdentifiers
+import CoreImage.CIFilterBuiltins
 
 @MainActor final class AddressBook: ObservableObject {
   @Published var people: [Person] = []
+  @Published var trash: [DeletedPerson] = []
+  @Published var backups: [LocalBackup] = []
+  @Published var labels: [String] = []
   @Published var unreadable = false
   @Published var saving = false
   @Published var message: String?
@@ -17,24 +22,66 @@ import UIKit
   }
   func reload() {
     do {
-      people = try file.read()
+      let doc = try file.readDocument()
+      people = doc.contacts
+      trash = doc.trash ?? []
+      backups = doc.backups ?? []
+      labels = doc.labels ?? []
+      if trash.contains(where: { $0.daysLeft == 0 }) {
+        let retained = trash.filter { $0.daysLeft > 0 }
+        try file.writeDocument(.init(version: 1, contacts: people, trash: retained, backups: backups, labels: labels))
+        trash = retained
+      }
       unreadable = false
     } catch { unreadable = true }
   }
-  func save(_ rows: [Person]) -> Bool {
+  func save(_ rows: [Person], trash nextTrash: [DeletedPerson]? = nil, backups nextBackups: [LocalBackup]? = nil, labels nextLabels: [String]? = nil) -> Bool {
     guard !unreadable && !saving else { return false }
     message = nil
     saving = true
     defer { saving = false }
     do {
-      try file.write(rows)
+      let newTrash = nextTrash ?? trash
+      let newBackups = nextBackups ?? backups
+      let newLabels = nextLabels ?? labels
+      guard rows.allSatisfy(\.valid), Set(rows.map(\.id)).count == rows.count,
+            Set(newTrash.map(\.id)).count == newTrash.count,
+            Set(rows.map(\.id)).isDisjoint(with: newTrash.map(\.id)),
+            newTrash.allSatisfy({ $0.person.valid }) else { throw BookError.invalid }
+      try file.writeDocument(.init(version: 1, contacts: rows, trash: newTrash, backups: newBackups, labels: newLabels))
       people = rows
+      trash = newTrash
+      backups = newBackups
+      labels = newLabels
       return true
     } catch {
       message = "Your changes weren’t saved. Your previous address book has not been replaced."
       return false
     }
   }
+  func remove(_ person: Person) -> Bool {
+    guard people.contains(where: { $0.id == person.id }) else { return false }
+    return save(people.filter { $0.id != person.id }, trash: trash + [DeletedPerson(person: person, deletedAt: Date())])
+  }
+  func restore(_ ids: Set<UUID>) -> Bool {
+    let entries = trash.filter { ids.contains($0.id) && $0.daysLeft > 0 }
+    guard !entries.isEmpty, Set(people.map(\.id)).isDisjoint(with: entries.map(\.id)) else { return false }
+    return save(people + entries.map(\.person), trash: trash.filter { !entries.map(\.id).contains($0.id) })
+  }
+  func merge(_ ids: Set<UUID>) {
+    let rows = people.filter { ids.contains($0.id) }.sorted { $0.id.uuidString < $1.id.uuidString }
+    guard rows.count == ids.count, let merged = LocalMaintenance.merge(rows) else {
+      message = "The records contain conflicting fields or have changed. Review them separately."; return
+    }
+    let removed = rows.filter { $0.id != merged.id }
+    _ = save(people.filter { !ids.contains($0.id) } + [merged], trash: trash + removed.map { DeletedPerson(person: $0, deletedAt: Date()) })
+  }
+  func appendCopies(_ rows: [Person]) -> Bool {
+    guard rows.allSatisfy(\.valid), !rows.isEmpty else { return false }
+    let copies = rows.map { value -> Person in var c = value; c.id = UUID(); return c }
+    return save(people + copies)
+  }
+
 }
 @main @MainActor struct ContactsApp: App {
   @StateObject var book = AddressBook()
@@ -197,7 +244,7 @@ private struct HomeContact: Identifiable {
   var phone: String { local?.phone ?? device?.phone ?? "" }
   var email: String { local?.email ?? device?.email ?? "" }
   var favorite: Bool { local?.favorite ?? false }
-  var labels: [String] { device?.labels ?? [] }
+  var labels: [String] { local?.labels ?? device?.labels ?? [] }
   var avatar: Data? { device?.thumbnail }
   var number: String? {
     if let local { return local.dialDigits }
@@ -223,10 +270,13 @@ private enum HomeFilter: Hashable {
 }
 
 private enum HomePanel: String, Identifiable {
-  case menu, settings, groups, manage, profile, filters
+  case menu, settings, groups, manage, profile, filters, pickFavorite, labels, labelMembers
+
   var id: String { rawValue }
 }
 
+private enum DirectoryPage: String { case home, search, favorites, groups, manage, duplicates, backup, deleted, card }
+private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phone", email = "Email", company = "Company", notes = "Notes", favorites = "Favorites" }
 @MainActor struct PeopleView: View {
   @EnvironmentObject var book: AddressBook
   @Environment(\.colorScheme) private var scheme
@@ -235,6 +285,26 @@ private enum HomePanel: String, Identifiable {
   @Environment(\.openURL) private var openURL
   @StateObject private var device = DeviceBook()
   @State private var query = ""
+  @State private var page: DirectoryPage = .home
+  @State private var scope: SearchScope = .all
+  @State private var recentSearches: [String] = []
+  @State private var ignored: Set<String> = []
+  @State private var checkedTrash: Set<UUID> = []
+  @State private var pendingMerge: Set<UUID> = []
+  @State private var confirmMerge = false
+  @State private var confirmErase = false
+  @State private var groupName = ""
+  @State private var selectedGroup = ""
+  @State private var groupQuery = ""
+  @State private var newLabel = false
+  @State private var importer = false
+  @State private var exporter = false
+  @State private var output = ContactExport(data: Data())
+  @State private var outputType: UTType = .json
+  @State private var outputName = "grapsee-contacts"
+  @State private var pendingImport: [Person] = []
+  @State private var confirmImport = false
+  @AppStorage("contacts.pinned") private var pinStorage = ""
   @FocusState private var searchFocused: Bool
   @State private var filter: HomeFilter = .all
   @State private var descending = false
@@ -248,7 +318,7 @@ private enum HomePanel: String, Identifiable {
   private var all: [HomeContact] {
     book.people.map { HomeContact(local: $0, device: nil) } + device.people.map { HomeContact(local: nil, device: $0) }
   }
-  private var groups: [String] { Array(Set(device.people.flatMap(\.labels))).sorted() }
+  private var groups: [String] { Array(Set(book.labels + book.people.flatMap { $0.labels ?? [] } + device.people.flatMap(\.labels))).sorted() }
   private var favorites: [HomeContact] { all.filter(\.favorite).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
   private func filtered(_ value: HomeFilter) -> [HomeContact] {
     all.filter { row in
@@ -281,7 +351,7 @@ private enum HomePanel: String, Identifiable {
   var body: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
-        header
+        if page == .home { header }
         if book.unreadable {
           VStack(spacing: 14) {
             Image(systemName: "book.closed").font(.largeTitle)
@@ -291,7 +361,17 @@ private enum HomePanel: String, Identifiable {
           }.padding()
           Spacer()
         } else {
-          directory
+          switch page {
+          case .home: directory
+          case .search: searchPage
+          case .favorites: favoritesPage
+          case .groups: groupsPage
+          case .manage: managePage
+          case .duplicates: duplicatesPage
+          case .backup: backupPage
+          case .deleted: deletedPage
+          case .card: cardPage
+          }
           tabBar
         }
       }
@@ -300,8 +380,9 @@ private enum HomePanel: String, Identifiable {
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: UUID.self) { id in
         if let person = book.people.first(where: { $0.id == id }) {
-          DetailView(person: person, edit: { draft = DraftRoute(person: person, isNew: false) },
-            deleted: { if path.last == id { path.removeLast() } }).toolbar(.visible, for: .navigationBar)
+          DetailView(person: person, myCard: personalCard == person.id.uuidString,
+            edit: { draft = DraftRoute(person: person, isNew: false) }, deleted: { if path.last == id { path.removeLast() } },
+            footer: AnyView(tabBar)).toolbar(.hidden, for: .navigationBar)
         } else { Text("This contact is no longer in your book.") }
       }
     }
@@ -318,11 +399,55 @@ private enum HomePanel: String, Identifiable {
     }
     .sheet(item: $panel) { item in panelView(item) }
     .sheet(item: $deviceSelection) { row in DeviceDetails(row: row, palette: palette) }
+    .fileImporter(isPresented: $importer, allowedContentTypes: [.vCard, .json]) { result in
+      do {
+        let url = try result.get()
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 5_000_000 else { throw BookError.invalid }
+        let data = try Data(contentsOf: url)
+        if url.pathExtension.lowercased() == "vcf" {
+          pendingImport = try ContactTransfer.importVCards(data)
+        } else {
+          pendingImport = try JSONDecoder().decode([Person].self, from: data)
+        }
+        guard !pendingImport.isEmpty, pendingImport.count <= 5000, pendingImport.allSatisfy(\.valid) else { throw BookError.invalid }
+        confirmImport = true
+      } catch { pendingImport = []; book.message = "This file could not be read. No contacts changed." }
+    }
+    .fileExporter(isPresented: $exporter, document: output, contentType: outputType, defaultFilename: outputName) { result in
+      output = ContactExport(data: Data())
+      if case .failure = result { book.message = "Export was not completed." }
+    }
+    .alert("Import local copies?", isPresented: $confirmImport) {
+      Button("Cancel", role: .cancel) { pendingImport = [] }
+      Button("Import") { if !book.appendCopies(pendingImport) { book.message = "No contacts imported." }; pendingImport = [] }
+    } message: { Text("Add \(pendingImport.count) new local records. Existing contacts will not be replaced.") }
+    .alert("Merge local contacts?", isPresented: $confirmMerge) {
+      Button("Cancel", role: .cancel) { pendingMerge = [] }
+      Button("Merge") { if canMerge(book.people.filter { pendingMerge.contains($0.id) }) { book.merge(pendingMerge) } else { book.message = "These records require separate review." }; pendingMerge = [] }
+    } message: { Text("Compatible fields are preserved; redundant original records remain recoverable in Recently Deleted.") }
+    .alert("Permanently delete selected contacts?", isPresented: $confirmErase) {
+      Button("Cancel", role: .cancel) {}
+      Button("Delete", role: .destructive) {
+        if book.save(book.people, trash: book.trash.filter { !checkedTrash.contains($0.id) }) { checkedTrash = [] }
+      }
+    } message: { Text("These entries cannot be restored from Recently Deleted.") }
+    .alert("Create local label", isPresented: $newLabel) {
+      TextField("Label name", text: $groupName)
+      Button("Cancel", role: .cancel) {}
+      Button("Create") {
+        let name = groupName.cleaned
+        if !name.isEmpty, name.utf16.count <= 80, !groups.contains(name) {
+          _ = book.save(book.people, labels: book.labels + [name])
+        }
+      }
+    }
     .sheet(item: $draft) { route in
       EditView(initial: route.person, isNew: route.isNew) { updated in
         guard let next = try? Directory.put(book.people, updated), book.save(next) else { return false }
         draft = nil
-        if route.isNew { path.append(updated.id) }
+        if route.isNew { page = .home; path.append(updated.id) }
         return true
       }
     }
@@ -334,7 +459,7 @@ private enum HomePanel: String, Identifiable {
 
   private var header: some View {
     HStack(spacing: 10) {
-      Button { panel = .profile } label: {
+      Button { page = .card } label: {
         if let myCard { avatar(HomeContact(local: myCard, device: nil), size: 30) }
         else { Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(palette.subtle) }
       }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("My Card")
@@ -406,6 +531,8 @@ private enum HomePanel: String, Identifiable {
     HStack(spacing: 8) {
       Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(palette.subtle)
       TextField("Search \(all.count) contacts…", text: $query).focused($searchFocused)
+        .onChange(of: searchFocused) { active in if active && page == .home { page = .search } }
+        .onSubmit { rememberSearch() }
         .font(.body).accessibilityIdentifier("contact-search")
       if !query.isEmpty {
         Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(palette.subtle) }
@@ -446,7 +573,7 @@ private enum HomePanel: String, Identifiable {
   private var profileCard: some View {
     VStack(alignment: .leading, spacing: 6) {
       caption("MY CARD")
-      Button { if let myCard { path.append(myCard.id) } else { panel = .profile } } label: {
+      Button { page = .card } label: {
         HStack(spacing: 11) {
           if let myCard {
             avatar(HomeContact(local: myCard, device: nil), size: 48)
@@ -517,6 +644,7 @@ private enum HomePanel: String, Identifiable {
     }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
   }
   private func select(_ row: HomeContact) {
+    if page == .search { rememberSearch() }
     if let person = row.local { path.append(person.id) }
     else if let contact = row.device { deviceSelection = contact }
   }
@@ -546,10 +674,10 @@ private enum HomePanel: String, Identifiable {
         .accessibilityLabel(spoken).accessibilityIdentifier("person-" + row.name)
       if let number = row.number {
         iconButton("phone", "Call " + row.name) {
-          if (row.device?.numbers.count ?? 0) > 1 { select(row) } else { open("tel", number: number) }
+          if ((row.local?.numbers.count ?? row.device?.numbers.count) ?? 0) > 1 { select(row) } else { open("tel", number: number) }
         }
         iconButton("bubble.left", "Message " + row.name) {
-          if (row.device?.numbers.count ?? 0) > 1 { select(row) } else { open("sms", number: number) }
+          if ((row.local?.numbers.count ?? row.device?.numbers.count) ?? 0) > 1 { select(row) } else { open("sms", number: number) }
         }
       }
     }.padding(.leading, 15).padding(.trailing, textSize.isAccessibilitySize ? 15 : 28)
@@ -558,10 +686,10 @@ private enum HomePanel: String, Identifiable {
   }
   private var tabBar: some View {
     HStack(spacing: 0) {
-      tab("Favorites", "star", filter == .favorites) { filter = .favorites }
-      tab("Contacts", "person.crop.rectangle.fill", filter != .favorites) { filter = .all; query = "" }
-      tab("Groups", "person.2", false) { panel = .groups }
-      tab("Fix & Manage", "briefcase", false) { panel = .manage }
+      tab("Favorites", page == .favorites ? "star.fill" : "star", page == .favorites) { navigate(.favorites) }
+      tab("Contacts", "person.crop.rectangle.fill", [.home,.search,.card].contains(page)) { navigate(.home) }
+      tab("Groups", "person.2", page == .groups) { navigate(.groups) }
+      tab("Fix & Manage", "briefcase", [.manage,.duplicates,.backup,.deleted].contains(page)) { navigate(.manage) }
       tab("Settings", "gearshape", false) { panel = .settings }
     }.padding(.top, 5).padding(.bottom, 2).background(palette.background)
       .overlay(alignment: .top) { Rectangle().fill(palette.line).frame(height: 0.7) }
@@ -575,6 +703,401 @@ private enum HomePanel: String, Identifiable {
     }.buttonStyle(.plain).foregroundStyle(selected ? palette.blue : palette.subtle)
   }
 
+  private func navigate(_ target: DirectoryPage) {
+    path = []; page = target; filter = .all; query = ""; scope = .all
+    searchFocused = false
+  }
+  private func rememberSearch() {
+    let value = query.cleaned
+    if !value.isEmpty { recentSearches = Array(([value] + recentSearches.filter { $0 != value }).prefix(8)) }
+  }
+  private func pageHeader<Actions: View>(_ title: String, _ subtitle: String? = nil, @ViewBuilder actions: () -> Actions) -> some View {
+    HStack(spacing: 6) {
+      iconButton("chevron.left", "Back") { navigate(page == .duplicates || page == .backup || page == .deleted ? .manage : .home) }
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.title2.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+        if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(palette.subtle) }
+      }
+      Spacer(minLength: 1)
+      actions()
+    }.padding(.horizontal, 10).padding(.vertical, 10)
+  }
+  private func sectionTitle(_ title: String) -> some View {
+    caption(title).padding(.top, 5).frame(maxWidth: .infinity, alignment: .leading)
+  }
+  private func sheetCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 0, content: content)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+      .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
+      .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
+  }
+  private func lineRow(_ icon: String, _ title: String, _ subtitle: String, action: (() -> Void)? = nil) -> some View {
+    Button { action?() } label: {
+      HStack(spacing: 12) {
+        Image(systemName: icon).font(.title3).foregroundStyle(palette.ink).frame(width: 26)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
+          Text(subtitle).font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 4)
+        if action != nil { Image(systemName: "chevron.right").foregroundStyle(palette.subtle) }
+      }.padding(13).contentShape(Rectangle())
+    }.buttonStyle(.plain).disabled(action == nil)
+      .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 48) }
+  }
+  private func pill(_ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title).font(.subheadline.weight(.medium)).padding(.horizontal, 11).padding(.vertical, 8)
+        .background(selected ? palette.selected : palette.card, in: Capsule())
+        .overlay { Capsule().stroke(selected ? Color.clear : palette.line, lineWidth: 0.8) }
+        .foregroundStyle(selected ? palette.blue : palette.ink)
+    }.buttonStyle(.plain)
+  }
+  private var scopedRows: [HomeContact] {
+    let q = query.cleaned.folded
+    return all.filter { row in
+      if scope == .favorites && !row.favorite { return false }
+      let fields: [String]
+      switch scope {
+      case .phone: fields = row.local?.numbers ?? row.device?.numbers ?? []
+      case .email: fields = row.local?.addresses ?? row.device?.emails ?? []
+      case .company: fields = [row.organization]
+      case .notes: fields = [row.local?.note ?? ""]
+      case .all, .favorites: fields = [row.name, row.organization, row.local?.note ?? ""] + row.labels + (row.local?.numbers ?? row.device?.numbers ?? []) + (row.local?.addresses ?? row.device?.emails ?? [])
+      }
+      if q.isEmpty { return true }
+      if fields.contains(where: { $0.folded.contains(q) }) { return true }
+      if let local = row.local, scope == .all || scope == .favorites {
+        return !Directory.visible([local], query).isEmpty
+      }
+      return false
+    }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }
+  private var searchPage: some View {
+    VStack(spacing: 8) {
+      HStack(spacing: 4) {
+        iconButton("chevron.left", "Back") { rememberSearch(); navigate(.home) }
+        searchBar
+      }.padding(.horizontal, 10).padding(.top, 14)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) { ForEach(SearchScope.allCases, id: \.self) { value in
+          pill(value.rawValue, selected: value == scope) { scope = value }
+        }}.padding(.horizontal, 15)
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          sectionTitle("RECENT SEARCHES")
+          if recentSearches.isEmpty { Text("No recent searches").foregroundStyle(palette.subtle).font(.subheadline) }
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack { ForEach(recentSearches, id: \.self) { value in
+              HStack(spacing: 5) {
+                Button(value) { query = value }.buttonStyle(.plain)
+                Button { recentSearches.removeAll { $0 == value } } label: {
+                  Image(systemName: "xmark").font(.caption)
+                }.buttonStyle(.plain).accessibilityLabel("Remove search " + value)
+              }.padding(8).overlay { Capsule().stroke(palette.line) }
+            }}
+          }
+          sectionTitle("MATCHING CONTACTS (\(scopedRows.count))")
+          sheetCard {
+            if scopedRows.isEmpty { Text("No matching contacts").padding(15) }
+            ForEach(scopedRows) { row in contactRow(row, suffixes: Directory.listPhoneSuffixes(scopedRows.compactMap(\.local))) }
+          }
+          sectionTitle("SEARCH RESULTS FROM LABELS")
+          sheetCard {
+            let matched = scopedRows.filter { !$0.labels.isEmpty }
+            if matched.isEmpty { Text("No matching labels").padding(15).foregroundStyle(palette.subtle) }
+            ForEach(matched) { row in lineRow("tag", row.labels.joined(separator: " · ") + " > " + row.name, "Contact") { select(row) } }
+          }
+        }.padding(15)
+      }.scrollDismissesKeyboard(.interactively)
+    }.onAppear { searchFocused = true }
+  }
+  private var pinned: [HomeContact] {
+    let keys = pinStorage.split(separator: ",").map(String.init)
+    return keys.compactMap { key in favorites.first { $0.id == key } }
+  }
+  private var favoritesPage: some View {
+    VStack(spacing: 8) {
+      HStack(spacing: 10) {
+        Button { navigate(.card) } label: { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(palette.subtle) }.buttonStyle(.plain)
+        VStack(alignment: .leading) {
+          Text("Favorites").font(.title2.bold())
+          Text("\(favorites.count) starred contacts").font(.subheadline).foregroundStyle(palette.subtle)
+        }
+        Spacer()
+        iconButton("plus", "Add favorite") { panel = .pickFavorite }
+        iconButton("arrow.up.arrow.down", "Manage speed dial") { book.message = "Press and hold any favorite to pin or unpin a speed-dial slot." }
+      }.padding(.horizontal, 15).padding(.vertical, 12)
+      searchBar.padding(.horizontal, 15)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack {
+          pill("All Favorites (\(favorites.count))", selected: filter == .all) { filter = .all }
+          pill("Speed Dial (\(pinned.count))", selected: filter == .favorites) { filter = .favorites }
+          ForEach(groups, id: \.self) { name in
+            pill("\(name) (\(favorites.filter { $0.labels.contains(name) }.count))", selected: filter == .group(name)) { filter = .group(name) }
+          }
+        }.padding(.horizontal, 15)
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          sectionTitle("PINNED SPEED DIAL (\(pinned.count)) ★")
+          if pinned.isEmpty { Text("Press and hold a favorite to pin it.").font(.subheadline).foregroundStyle(palette.subtle) }
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top) {
+              ForEach(Array(pinned.enumerated()), id: \.offset) { entry in
+                Button { select(entry.element) } label: {
+                  VStack(spacing: 4) {
+                    avatar(entry.element, size: 50)
+                    Text(entry.element.name).font(.caption).lineLimit(2).multilineTextAlignment(.center)
+                    Text("Speed Dial \(entry.offset + 1)").font(.caption2).foregroundStyle(palette.subtle)
+                  }.frame(width: 62)
+                }.buttonStyle(.plain).contextMenu { Button("Unpin") { togglePin(entry.element) } }
+              }
+            }
+          }
+          let list = favorites.filter { row in
+            let matches = query.cleaned.isEmpty || row.name.folded.contains(query.cleaned.folded)
+            switch filter {
+            case .favorites: return matches && pinned.contains(where: { $0.id == row.id })
+            case .group(let name): return matches && row.labels.contains(name)
+            default: return matches
+            }
+          }
+          sectionTitle("ALL FAVORITES (\(list.count))")
+          sheetCard {
+            if list.isEmpty { Text("No favorites here").padding(15) }
+            ForEach(list) { row in
+              contactRow(row, suffixes: Directory.listPhoneSuffixes(list.compactMap(\.local)))
+                .contextMenu { Button(pinned.contains { $0.id == row.id } ? "Unpin" : "Pin speed dial") { togglePin(row) } }
+            }
+          }
+        }.padding(15)
+      }
+    }
+  }
+  private func togglePin(_ row: HomeContact) {
+    var keys = pinned.map(\.id)
+    if keys.contains(row.id) { keys.removeAll { $0 == row.id } }
+    else if keys.count < 6 { keys.append(row.id) }
+    else { book.message = "Six speed-dial slots are already filled."; return }
+    pinStorage = keys.joined(separator: ",")
+  }
+  private var groupsPage: some View {
+    VStack(spacing: 0) {
+      pageHeader("Groups & Labels", "\(groups.count) labels · \(all.count) contacts") {
+        iconButton("plus", "Create label") { groupName = ""; newLabel = true }
+        iconButton("magnifyingglass", "Search labels") { groupQuery = "" }
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          TextField("Search labels", text: $groupQuery).padding(11).background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack { Text("All sources").font(.subheadline.weight(.medium)).padding(8).background(palette.selected, in: Capsule()); Text("Local (\(book.people.count))").font(.subheadline).padding(8); Text("Device (\(device.people.count))").font(.subheadline).padding(8) }
+          }
+          sectionTitle("FEATURED GROUPS")
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 140))], spacing: 10) {
+            ForEach(["Family", "Work", "Favorites", "Friends"], id: \.self) { name in
+              sheetCard {
+                lineRow(name == "Favorites" ? "star" : "person.2", name,
+                        "\(name == "Favorites" ? favorites.count : filtered(.group(name)).count) contacts") {
+                  if name == "Favorites" { navigate(.favorites) }
+                  else { navigate(.home); filter = .group(name) }
+                }
+              }
+            }
+          }
+          let list = groups.filter { groupQuery.isEmpty || $0.folded.contains(groupQuery.folded) }
+          sectionTitle("ALL LABELS & LISTS (\(list.count))")
+          sheetCard {
+            ForEach(list, id: \.self) { name in
+              lineRow("tag", name, "\(filtered(.group(name)).count) members") { navigate(.home); filter = .group(name) }
+            }
+            lineRow("tag", "Unlabeled Contacts", "\(filtered(.unlabeled).count) contacts") { navigate(.home); filter = .unlabeled }
+          }
+          sectionTitle("ACTIONS")
+          sheetCard {
+            lineRow("plus", "Create New Label", "Organize local contacts into lists") { groupName = ""; newLabel = true }
+            lineRow("gearshape", "Manage Labels & Group Rules", "Assign local contacts to labels") { panel = .labels }
+          }
+        }.padding(15)
+      }
+    }
+  }
+  private var cardPage: some View {
+    Group {
+      if let myCard {
+        DetailView(person: myCard, myCard: true, edit: { draft = DraftRoute(person: myCard, isNew: false) },
+          deleted: { navigate(.home) }, footer: AnyView(EmptyView()), back: { navigate(.home) })
+      } else {
+        pageHeader("My Card") { iconButton("pencil", "Choose My Card") { panel = .profile } }
+        sheetCard { lineRow("person.crop.circle", "Set up My Card", "Choose your own local contact") { panel = .profile } }.padding(15)
+        Spacer()
+      }
+    }
+  }
+  private var managePage: some View {
+    VStack(spacing: 0) {
+      pageHeader("Fix & Manage") { iconButton("ellipsis", "Menu") { panel = .menu } }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          sectionTitle("CONTACT TOOLS")
+          sheetCard {
+            lineRow("person.2.badge.plus", "Merge & Fix Duplicates", "Review local matching names") { navigate(.duplicates) }
+            lineRow("arrow.up.arrow.down.circle", "Import, Export & Backup", "Transfer local contacts using files") { navigate(.backup) }
+            lineRow("trash", "Recently Deleted", "\(book.trash.count) recoverable local contacts") { navigate(.deleted) }
+          }
+        }.padding(15)
+      }
+    }
+  }
+  private func canMerge(_ group: [Person]) -> Bool {
+    let pins = Set(pinStorage.split(separator: ",").map(String.init))
+    return LocalMaintenance.merge(group) != nil && !group.contains { pins.contains($0.id.uuidString) || $0.id.uuidString == personalCard }
+  }
+  private var duplicatesPage: some View {
+    let candidates = LocalMaintenance.duplicateGroups(book.people).filter { !ignored.contains($0[0].id.uuidString) }
+    return VStack(spacing: 0) {
+      pageHeader("Merge & Fix Duplicates") {
+        iconButton("arrow.clockwise", "Rescan duplicates") { ignored = [] }
+        iconButton("ellipsis", "Menu") { panel = .menu }
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          sheetCard {
+            lineRow("person.2.badge.plus", "\(candidates.flatMap { $0 }.count) Duplicate Contacts Found", "Review groups; merge only when a number or email is shared")
+          }
+          sectionTitle("DUPLICATE GROUPS TO REVIEW (\(candidates.count))")
+          ForEach(Array(candidates.enumerated()), id: \.offset) { entry in
+            let group = entry.element
+            sheetCard {
+              HStack {
+                Text("Duplicate group \(entry.offset + 1) · Same name").font(.headline)
+                Spacer()
+                Button("Merge") { pendingMerge = Set(group.map(\.id)); confirmMerge = true }
+                  .buttonStyle(.borderedProminent).disabled(!canMerge(group))
+              }.padding(10)
+              ForEach(group) { person in
+                lineRow("person.crop.circle", person.name, ([person.phone,person.email,person.organization].filter { !$0.isEmpty }).joined(separator: " · ")) { path.append(person.id) }
+              }
+              HStack {
+                Text(canMerge(group) ? "Tap a record to compare" : "Separate review required").font(.caption).foregroundStyle(palette.subtle)
+                Spacer()
+                Button("Ignore") { ignored.insert(group[0].id.uuidString) }
+              }.padding(12)
+            }
+          }
+          sectionTitle("OTHER RECOMMENDATIONS")
+          sheetCard {
+            lineRow("exclamationmark.circle", "Incomplete Contacts (\(book.people.filter { $0.numbers.isEmpty && $0.addresses.isEmpty }.count))", "Contacts without a phone or email") { navigate(.home) }
+            lineRow("checkmark.seal", "Format Phone Numbers", "Existing numbers are preserved; edit explicitly")
+            lineRow("clock", "Rarely Contacted", "Interaction history is not available on iPhone")
+          }
+        }.padding(15)
+      }
+    }
+  }
+  private func export(_ format: UTType) {
+    do {
+      if format == .vCard { output = ContactExport(data: Data(ContactTransfer.vCard(book.people).utf8)) }
+      else if format == .commaSeparatedText { output = ContactExport(data: Data(ContactTransfer.csv(book.people).utf8)) }
+      else { output = ContactExport(data: try JSONEncoder().encode(book.people)) }
+      outputType = format; outputName = "grapsee-contacts"; exporter = true
+    } catch { book.message = "Could not prepare export." }
+  }
+  private var backupPage: some View {
+    VStack(spacing: 0) {
+      pageHeader("Import, Export & Backup") { iconButton("info.circle", "Backup information") { book.message = "Local backups are stored on this device. Export only shares files you explicitly save." } }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          sectionTitle("CLOUD BACKUP & SYNC")
+          sheetCard {
+            lineRow("icloud.and.arrow.up", "Auto-Backup to Grapsee Cloud", "Unavailable · no cloud service connected")
+            lineRow("arrow.triangle.2.circlepath", "Sync Status", "Offline local book")
+            lineRow("lock.shield", "End-to-End Encryption", "No cloud encryption claim; local file protection")
+          }
+          sectionTitle("IMPORT CONTACTS")
+          sheetCard {
+            lineRow("square.and.arrow.down", "Import from .vcf File", "Add supported contact fields as local copies") { importer = true }
+            lineRow("simcard", "Import from SIM Card", "Not exposed to this iPhone app")
+            lineRow("folder", "Import from Device Storage", "Select vCard or Grapsee JSON") { importer = true }
+            lineRow("person.2", "Migrate from Other Accounts", "Account migration unavailable")
+          }
+          sectionTitle("EXPORT CONTACTS")
+          sheetCard {
+            lineRow("square.and.arrow.up", "Export to .vcf (vCard)", "Export \(book.people.count) local contacts") { export(.vCard) }
+            lineRow("doc.text", "Export to CSV Spreadsheet", "Export local contacts as a readable table") { export(.commaSeparatedText) }
+            lineRow("square.and.arrow.up", "Share All Contacts", "Save a local JSON file; no shared link") { export(.json) }
+            lineRow("simcard", "Export to SIM Card", "Not exposed to this iPhone app")
+          }
+          sectionTitle("LOCAL BACKUP HISTORY")
+          sheetCard {
+            lineRow("doc.badge.plus", "Create Local Backup", "Save a protected snapshot on this device") {
+              if book.backups.count >= 12 { book.message = "Twelve local backups are retained. Export a file instead."; return }
+              _ = book.save(book.people, backups: [LocalBackup(date: Date(), contacts: book.people)] + book.backups)
+            }
+            ForEach(book.backups) { snapshot in
+              lineRow("doc.badge.clock", snapshot.date.formatted(date: .abbreviated, time: .shortened), "\(snapshot.contacts.count) contacts · Restore as copies") {
+                pendingImport = snapshot.contacts; confirmImport = true
+              }
+            }
+          }
+        }.padding(15)
+      }
+    }
+  }
+  private var deletedPage: some View {
+    let entries = book.trash.filter { $0.daysLeft > 0 }
+    let ids = Set(entries.map(\.id))
+    return VStack(spacing: 0) {
+      pageHeader("Recently Deleted") {
+        Button("Empty Trash") { checkedTrash = ids; confirmErase = true }.foregroundStyle(.red).disabled(ids.isEmpty)
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          sheetCard {
+            HStack(alignment: .top, spacing: 12) {
+              Image(systemName: "trash.circle").font(.title2).foregroundStyle(palette.subtle)
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Items here expire after 30 days").font(.headline)
+                Text("Currently storing \(entries.count) local contacts. Expired items are removed when the local book opens.").font(.subheadline).foregroundStyle(palette.subtle)
+              }
+              Spacer(minLength: 0)
+              Button("Restore All") { if book.restore(ids) { checkedTrash = [] } }.disabled(ids.isEmpty)
+            }.padding(14)
+          }
+          HStack {
+            Text("\(entries.count) items").font(.headline); Spacer()
+            Button { checkedTrash = checkedTrash == ids ? [] : ids } label: { Label("Select all", systemImage: checkedTrash == ids && !ids.isEmpty ? "checkmark.square" : "square") }.disabled(ids.isEmpty)
+          }
+          sheetCard {
+            if entries.isEmpty { Text("Nothing in Recently Deleted").padding(15) }
+            ForEach(entries) { entry in
+              HStack(spacing: 9) {
+                iconButton(checkedTrash.contains(entry.id) ? "checkmark.circle.fill" : "circle", "Select " + entry.person.name) {
+                  if checkedTrash.contains(entry.id) { checkedTrash.remove(entry.id) } else { checkedTrash.insert(entry.id) }
+                }
+                avatar(HomeContact(local: entry.person, device: nil), size: 36)
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(entry.person.name).font(.headline)
+                  Text("\(entry.daysLeft) days left").font(.caption).padding(4).background(palette.card, in: Capsule())
+                }
+                Spacer()
+                iconButton("arrow.uturn.backward", "Restore " + entry.person.name) { if book.restore([entry.id]) { checkedTrash.remove(entry.id) } }
+              }.padding(8)
+              Divider().background(palette.line)
+            }
+          }
+          sheetCard {
+            lineRow("arrow.uturn.backward", "Bulk Restore Selected", "Return selected local records") { if book.restore(checkedTrash) { checkedTrash = [] } }
+            lineRow("trash", "Permanently Delete Selected", "Erase selected items immediately") { if !checkedTrash.isEmpty { confirmErase = true } }
+          }
+        }.padding(15)
+      }
+    }
+  }
+
   private func panelView(_ item: HomePanel) -> some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
@@ -584,7 +1107,27 @@ private enum HomePanel: String, Identifiable {
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          if item == .profile {
+          if item == .pickFavorite {
+            ForEach(Directory.visible(book.people, "")) { person in
+              Button(person.favorite ? "Remove " + person.name : "Add " + person.name) {
+                var next = person; next.favorite.toggle()
+                if let rows = try? Directory.put(book.people, next) { _ = book.save(rows) }
+              }
+            }
+          } else if item == .labelMembers {
+            Text(selectedGroup).font(.headline)
+            ForEach(Directory.visible(book.people, "")) { person in
+              let assigned = (person.labels ?? []).contains(selectedGroup)
+              Button((assigned ? "Remove " : "Add ") + person.name) {
+                var next = person
+                let old = next.labels ?? []
+                next.labels = assigned ? old.filter { $0 != selectedGroup } : old + [selectedGroup]
+                if let rows = try? Directory.put(book.people, next) { _ = book.save(rows) }
+              }
+            }
+          } else if item == .labels {
+            ForEach(groups, id: \.self) { group in Button(group) { selectedGroup = group; panel = .labelMembers } }
+          } else if item == .profile {
             Text("Choose which Grapsee contact represents you.").foregroundStyle(palette.subtle)
             if let myCard {
               Button("Remove My Card selection") { personalCard = "" }.foregroundStyle(palette.blue)
@@ -607,6 +1150,10 @@ private enum HomePanel: String, Identifiable {
             Button("Show all contacts") { filter = .all; panel = nil }
             Button("Show favorites") { filter = .favorites; panel = nil }
           } else {
+            Button("My Card") { panel = nil; navigate(.card) }
+            Button("Groups & Labels") { panel = nil; navigate(.groups) }
+            Button("Import, Export & Backup") { panel = nil; navigate(.backup) }
+            Button("Recently Deleted") { panel = nil; navigate(.deleted) }
             Text(device.status).font(.subheadline).foregroundStyle(palette.subtle)
             Text("Grapsee contacts are stored separately. Connecting device contacts shows shared entries read-only; no entries are copied, merged, edited or synced.").foregroundStyle(palette.subtle)
             if device.connected {
@@ -668,71 +1215,243 @@ struct Monogram: View {
       ).accessibilityHidden(true)
   }
 }
+private struct ContactExport: FileDocument {
+  static var readableContentTypes: [UTType] { [.json, .vCard, .commaSeparatedText] }
+  var data: Data
+  init(data: Data) { self.data = data }
+  init(configuration: ReadConfiguration) throws {
+    guard let data = configuration.file.regularFileContents else { throw BookError.invalid }
+    self.data = data
+  }
+  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}
+private enum ContactTransfer {
+  static func vCard(_ people: [Person]) -> String {
+    func esc(_ value: String) -> String {
+      value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\r\n", with: "\\n")
+        .replacingOccurrences(of: "\n", with: "\\n").replacingOccurrences(of: "\r", with: "\\n")
+        .replacingOccurrences(of: ";", with: "\\;").replacingOccurrences(of: ",", with: "\\,")
+    }
+    return people.map { person in
+      var lines = ["BEGIN:VCARD", "VERSION:3.0", "FN:" + esc(person.name), "N:" + esc(person.name) + ";;;;"]
+      if !person.organization.isEmpty { lines.append("ORG:" + esc(person.organization)) }
+      lines += person.numbers.map { "TEL:" + esc($0) }
+      lines += person.addresses.map { "EMAIL:" + esc($0) }
+      // Avoid implicitly including personal notes in a shared business card.
+      lines.append("END:VCARD")
+      return lines.joined(separator: "\r\n") + "\r\n"
+    }.joined()
+  }
+  static func csv(_ people: [Person]) -> String {
+    func cell(_ value: String) -> String {
+      let unsafe = value.first.map { "=+-@\t\r".contains($0) } ?? false
+      return "\"" + (unsafe ? "'" + value : value).replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+    return (["Name,Organization,Phone,Email,Notes,Labels"] + people.map { person in
+      [person.name, person.organization, person.numbers.joined(separator: " | "), person.addresses.joined(separator: " | "), person.note, (person.labels ?? []).joined(separator: " | ")].map(cell).joined(separator: ",")
+    }).joined(separator: "\r\n")
+  }
+  static func importVCards(_ data: Data) throws -> [Person] {
+    try CNContactVCardSerialization.contacts(with: data).map { contact in
+      let name = CNContactFormatter.string(from: contact, style: .fullName) ?? ""
+      let phones = contact.phoneNumbers.map { $0.value.stringValue }.filter { !$0.isEmpty }
+      let emails = contact.emailAddresses.map { String($0.value) }.filter { !$0.isEmpty }
+      var p = Person(name: name.isEmpty ? contact.organizationName : name, organization: contact.organizationName,
+                     phone: phones.first ?? "", email: emails.first ?? "")
+      p.alternatePhones = Array(phones.dropFirst()); p.alternateEmails = Array(emails.dropFirst())
+      guard p.valid else { throw BookError.invalid }
+      return p
+    }
+  }
+}
 struct DetailView: View {
   @EnvironmentObject var book: AddressBook
   @Environment(\.openURL) var openURL
+  @Environment(\.dismiss) var dismiss
+  @Environment(\.colorScheme) var scheme
   let person: Person
+  var myCard = false
   let edit: () -> Void
   let deleted: () -> Void
+  var footer: AnyView = AnyView(EmptyView())
+  var back: (() -> Void)? = nil
   @State private var confirm = false
+  @State private var shareQR = false
+  @State private var chooseCall = false
+  @State private var chooseMessage = false
+  @State private var chooseEmail = false
+  @State private var showTools = false
+  private var palette: HomePalette { HomePalette(dark: scheme == .dark) }
+  private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) { Image(systemName: name).font(.title3).frame(width: 44, height: 44) }
+      .buttonStyle(.plain).accessibilityLabel(label)
+  }
+  private func title(_ value: String) -> some View {
+    Text(value).font(.caption.weight(.medium)).foregroundStyle(palette.subtle).padding(.top, 12).padding(.horizontal, 14)
+  }
+  private func dataRow(_ icon: String, _ value: String, _ detail: String? = nil, action: (() -> Void)? = nil) -> some View {
+    HStack(spacing: 10) {
+      Image(systemName: icon).font(.title3).frame(width: 24)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(value).font(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        if let detail { Text(detail).font(.subheadline).foregroundStyle(palette.subtle) }
+      }
+      Spacer(minLength: 2)
+      if let action { self.icon(myCard ? "document.on.document" : icon, myCard ? "Copy" : "Open", action: action) }
+    }.padding(.horizontal, 14).padding(.vertical, 5)
+      .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 46) }
+  }
+  private func actionTile(_ icon: String, _ label: String, primary: Bool = false, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      VStack(spacing: 5) {
+        Image(systemName: icon).font(.title3).frame(width: 35, height: 35)
+          .background(primary ? palette.blue : palette.selected, in: Circle()).foregroundStyle(primary ? Color.white : palette.blue)
+        Text(label).font(.caption).multilineTextAlignment(.center)
+      }.frame(maxWidth: .infinity)
+    }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.5)
+  }
+  private var qrImage: UIImage? {
+    let filter = CIFilter.qrCodeGenerator()
+    filter.message = Data(ContactTransfer.vCard([person]).utf8)
+    guard let output = filter.outputImage else { return nil }
+    let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+    guard let cg = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
+    return UIImage(cgImage: cg)
+  }
   var body: some View {
-    List {
-      Section {
-        VStack(alignment: .leading, spacing: 9) {
-          Monogram(person: person)
-          Text(person.name).font(.title.weight(.semibold))
-          if !person.organization.isEmpty { Text(person.organization).foregroundStyle(.secondary) }
-        }.padding(.vertical, 6)
-        Button {
-          var c = person
-          c.favorite.toggle()
-          if let next = try? Directory.put(book.people, c) { _ = book.save(next) }
-        } label: {
-          Label(
-            person.favorite ? "Remove from favorites" : "Add to favorites",
-            systemImage: person.favorite ? "star.fill" : "star")
-        }.accessibilityIdentifier("toggle-favorite")
-      }
-      if !person.phone.isEmpty {
-        Section("Phone") {
-          Text(person.phone).textSelection(.enabled)
-          if let number = person.dialDigits { Button("Open phone app") { launch("tel", number) } }
+    VStack(spacing: 0) {
+      HStack {
+        icon("chevron.left", "Back") { if let back { back() } else { dismiss() } }
+        if myCard { Text("My Card").font(.title2.bold()) }
+        Spacer()
+        if !myCard {
+          icon(person.favorite ? "star.fill" : "star", person.favorite ? "Remove from favorites" : "Add to favorites") {
+            var c = person; c.favorite.toggle()
+            if let next = try? Directory.put(book.people, c) { _ = book.save(next) }
+          }.accessibilityIdentifier("toggle-favorite")
+        } else {
+          icon("person.text.rectangle", "Show QR") { shareQR = true }
         }
+        icon("pencil", "Edit", action: edit).accessibilityIdentifier("edit-person")
+        icon("ellipsis", "More contact actions") { showTools = true }
+      }.padding(.horizontal, 10).padding(.vertical, 5)
+      ScrollView {
+        VStack(spacing: 12) {
+          VStack(spacing: 4) {
+            Text(person.initials).font(.system(size: 31, weight: .semibold)).foregroundStyle(palette.blue)
+              .frame(width: 68, height: 68).background(palette.selected, in: Circle())
+              .padding(4).overlay { Circle().stroke(palette.line, lineWidth: 1) }
+            Text(person.name).font(.title2.weight(.bold)).multilineTextAlignment(.center)
+            if !person.organization.isEmpty { Text("Local · " + person.organization).font(.subheadline).foregroundStyle(palette.subtle).multilineTextAlignment(.center) }
+            if myCard { Text("My Profile Card · Local").font(.caption).padding(7).background(palette.selected, in: Capsule()).foregroundStyle(palette.blue) }
+            else if person.favorite || !(person.labels ?? []).isEmpty {
+              Text((person.labels ?? []).joined(separator: " · ") + (person.favorite ? "  Favorite ★" : "")).font(.caption).padding(7)
+                .background(palette.card, in: Capsule())
+            }
+          }
+          HStack(alignment: .top, spacing: 4) {
+            if myCard {
+              actionTile("qrcode", "Share QR", primary: true) { shareQR = true }
+              ShareLink(item: ContactTransfer.vCard([person])) {
+                VStack(spacing: 5) { Image(systemName: "wave.3.right").font(.title3).frame(width: 35,height: 35).background(palette.selected,in: Circle()).foregroundStyle(palette.blue); Text("Send Card").font(.caption) }
+              }.frame(maxWidth: .infinity)
+              actionTile("pencil", "Edit Card", action: edit)
+              ShareLink(item: ContactTransfer.vCard([person])) {
+                VStack(spacing: 5) { Image(systemName: "square.and.arrow.down").font(.title3).frame(width: 35,height: 35).background(palette.selected,in: Circle()).foregroundStyle(palette.blue); Text("Export vCard").font(.caption) }
+              }.frame(maxWidth: .infinity)
+            } else {
+              actionTile("phone.fill", "Call", primary: true, enabled: !person.numbers.isEmpty) { chooseCall = true }
+              actionTile("bubble.left", "Message", enabled: !person.numbers.isEmpty) { chooseMessage = true }
+              actionTile("video", "Video", enabled: false) {}
+              actionTile("envelope", "Email", enabled: !person.addresses.isEmpty) { chooseEmail = true }
+            }
+          }.padding(10).background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+            .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
+          VStack(alignment: .leading, spacing: 0) {
+            title(myCard ? "MY CONTACT NUMBERS" : "PHONE NUMBERS")
+            if person.numbers.isEmpty { dataRow("phone", "No phone numbers") }
+            ForEach(Array(person.numbers.enumerated()), id: \.offset) { entry in
+              dataRow("phone", entry.element, action: {
+                if myCard { UIPasteboard.general.string = entry.element }
+                else if let number = Person(phone: entry.element).dialDigits { launch("tel", number) }
+              })
+            }
+            title("EMAIL ADDRESSES")
+            if person.addresses.isEmpty { dataRow("envelope", "No email addresses") }
+            ForEach(Array(person.addresses.enumerated()), id: \.offset) { entry in
+              dataRow("envelope", entry.element, action: {
+                if myCard { UIPasteboard.general.string = entry.element }
+                else if let address = Person(email: entry.element).mailAddress { launch("mailto", address) }
+              })
+            }
+            title(myCard ? "WORK & ORGANIZATIONS" : "ORGANIZATION & WORK")
+            dataRow("briefcase", person.organization.isEmpty ? "No organization" : person.organization)
+            if myCard {
+              title("PERSONAL DETAILS & SOCIALS")
+              dataRow("birthday.cake", "Birthday", "Not added")
+              dataRow("globe", "Website & Social", "Not added")
+              dataRow("location", "Office Location", "Not added")
+              title("MY QR CODE PREVIEW")
+              Button { shareQR = true } label: {
+                HStack {
+                  if let image = qrImage { Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(width: 48,height: 48) }
+                  VStack(alignment: .leading) { Text("Scan to exchange contact").font(.headline); Text("Show full QR code").font(.caption).foregroundStyle(palette.blue) }
+                  Spacer()
+                }.padding(12)
+              }.buttonStyle(.plain)
+            } else {
+              title("LABELS & GROUPS")
+              dataRow("tag", (person.labels ?? []).isEmpty ? "Unlabeled" : (person.labels ?? []).joined(separator: " · "))
+              title("RECENT INTERACTIONS")
+              dataRow("clock", "Interaction history unavailable", "iPhone does not provide this call history")
+            }
+            title("NOTES")
+            dataRow("square.and.pencil", person.note.isEmpty ? "No notes" : person.note)
+          }.background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+            .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
+          HStack {
+            ShareLink(item: ContactTransfer.vCard([person])) { Text("Share Contact") }.buttonStyle(.bordered)
+            Button("Block & Report Spam") { book.message = "Blocking and spam reporting are managed by supported phone services." }.buttonStyle(.bordered)
+          }
+          Button("Delete contact", role: .destructive) { confirm = true }.accessibilityIdentifier("delete-person").padding(.bottom, 12)
+        }.padding(15)
       }
-      if !person.email.isEmpty {
-        Section("Email") {
-          Text(person.email).textSelection(.enabled)
-          if let email = person.mailAddress { Button("Draft email") { launch("mailto", email) } }
-        }
+      footer
+    }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.ink)
+      .confirmationDialog("Choose a number", isPresented: $chooseCall, titleVisibility: .visible) {
+        ForEach(person.numbers, id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("tel", n) } } }
       }
-      if !person.note.isEmpty { Section("Notes") { Text(person.note).textSelection(.enabled) } }
-      Section {
-        Button("Delete contact", role: .destructive) { confirm = true }.accessibilityIdentifier(
-          "delete-person")
+      .confirmationDialog("Choose a number", isPresented: $chooseMessage, titleVisibility: .visible) {
+        ForEach(person.numbers, id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("sms", n) } } }
       }
-    }.navigationTitle("Contact").navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .navigationBarTrailing) {
-          Button("Edit", action: edit).accessibilityIdentifier("edit-person")
-        }
+      .confirmationDialog("Choose an email address", isPresented: $chooseEmail, titleVisibility: .visible) {
+        ForEach(person.addresses, id: \.self) { email in Button(email) { if let e = Person(email: email).mailAddress { launch("mailto", e) } } }
+      }
+      .confirmationDialog("Contact actions", isPresented: $showTools, titleVisibility: .visible) {
+        Button("Edit", action: edit)
+        Button("Delete contact", role: .destructive) { confirm = true }
+      }
+      .sheet(isPresented: $shareQR) {
+        VStack(spacing: 16) {
+          Text("My contact card").font(.title2.bold())
+          Text("Only display this code when you want to share your contact details.").font(.subheadline)
+          if let image = qrImage { Image(uiImage: image).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 260,maxHeight: 260) }
+          else { Text("This contact card is too large for a QR code.") }
+          Button("Close") { shareQR = false }
+        }.padding(20)
       }
       .alert("Delete this contact?", isPresented: $confirm) {
         Button("Keep contact", role: .cancel) {}
-        Button("Delete", role: .destructive) {
-          if book.save(book.people.filter { $0.id != person.id }) { deleted() }
-        }
-      } message: {
-        Text("This removes \(person.name) from this device’s Grapsee Contacts.")
-      }
+        Button("Delete", role: .destructive) { if book.remove(person) { deleted() } }
+      } message: { Text("This moves the local contact to Recently Deleted for up to 30 days.") }
   }
-  func launch(_ scheme: String, _ path: String) {
-    var c = URLComponents()
-    c.scheme = scheme
-    c.path = path
+  func launch(_ scheme: String, _ value: String) {
+    var c = URLComponents(); c.scheme = scheme; c.path = value
     guard let url = c.url else { return }
     openURL(url) { accepted in if !accepted { book.message = "No app accepted this action." } }
   }
 }
+
 struct EditView: View {
   @Environment(\.dismiss) var dismiss
   let initial: Person
@@ -761,6 +1480,14 @@ struct EditView: View {
           TextField("Phone", text: $draft.phone).keyboardType(.phonePad)
           TextField("Email", text: $draft.email).keyboardType(.emailAddress)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
+        }
+        Section("Additional contact information") {
+          ForEach((draft.alternatePhones ?? []).indices, id: \.self) { index in
+            TextField("Additional phone", text: Binding(get: { draft.alternatePhones?[index] ?? "" }, set: { draft.alternatePhones?[index] = $0 }))
+          }
+          ForEach((draft.alternateEmails ?? []).indices, id: \.self) { index in
+            TextField("Additional email", text: Binding(get: { draft.alternateEmails?[index] ?? "" }, set: { draft.alternateEmails?[index] = $0 }))
+          }
         }
         Section("Notes") {
           TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(3...8)

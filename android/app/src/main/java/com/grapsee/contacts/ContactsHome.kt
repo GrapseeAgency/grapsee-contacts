@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -72,9 +73,10 @@ internal data class HomeColors(val canvas: Color, val row: Color, val card: Colo
     else HomeColors(Color(0xfffaf9f5),Color(0xfffdfcf8),Color(0xfffbf4ea),Color(0xffd8d5ce),
         Color(0xff171b22),Color(0xff5d626a),Color(0xff245abb),Color(0xffdfe7f9),Color(0xfff1eee8),Color(0xfff8f5ee))
 
-private data class Entry(val person: Contact, val system: DevicePerson? = null) {
-    val groups get() = system?.groups.orEmpty()
-    val phones get() = system?.phones ?: listOfNotNull(person.phone.takeIf { it.isNotBlank() })
+internal data class Entry(val person: Contact, val system: DevicePerson? = null, val localGroups: Set<String> = emptySet()) {
+    val groups get() = system?.groups ?: localGroups
+    val phones get() = system?.phones ?: listOf(person.phone,person.secondaryPhone).filter { it.isNotBlank() }.distinct()
+    val emails get() = system?.emails ?: listOf(person.email,person.secondaryEmail).filter { it.isNotBlank() }.distinct()
 }
 internal fun contactSection(name: String): String {
     val c = Normalizer.normalize(name.trim(), Normalizer.Form.NFD).firstOrNull()?.uppercaseChar()
@@ -91,13 +93,15 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
 
 @Composable internal fun ContactsHome(
     vm: BookModel, query: String, updateQuery: (String) -> Unit, stars: Boolean, updateStars: (Boolean) -> Unit,
-    addLocal: () -> Unit, openLocal: (Contact) -> Unit,
+    addLocal: () -> Unit, openEntry: (Entry) -> Unit, metadata: PeopleMetadata, navigate: (String) -> Unit,
+    requestedMenu:String?=null,menuConsumed:()->Unit={},
 ) {
     val ctx = LocalContext.current
     val p = homeColors()
     val device = vm.device
     var label by rememberSaveable { mutableStateOf<String?>(null) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(requestedMenu){if(requestedMenu!=null){sheet=requestedMenu;menuConsumed()}}
     var numberAction by remember { mutableStateOf<Pair<Entry, Boolean>?>(null) }
     var nameSort by rememberSaveable { mutableStateOf(false) }
     var cardQuery by remember { mutableStateOf("") }
@@ -108,9 +112,8 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         if (ok) { device.connect(); label = null; updateStars(false); sheet = null }
         else vm.notice = "Device contact access was not granted. Your private address book is still available."
     }
-    val all = remember(device.enabled, device.directory, vm.rows) {
-        if (device.enabled) device.directory.people.map { Entry(it.contact, it) } else vm.rows.map { Entry(it) }
-    }
+    val all = if (device.enabled) device.directory.people.map { Entry(it.contact, it) }
+        else vm.rows.map { Entry(it, localGroups=metadata.localGroups(it.id)) }
     val ordered = remember(all) {
         val rank = Directory.visible(all.map { it.person }, "").mapIndexed { i,c -> c.id to i }.toMap()
         all.sortedBy { rank[it.person.id] ?: Int.MAX_VALUE }
@@ -136,10 +139,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         catch (_: ActivityNotFoundException) { vm.notice = "No app is available for this action." }
         catch (_: SecurityException) { vm.notice = "Your device blocked this action." }
     }
-    fun open(entry: Entry) {
-        if (entry.system != null) openIntent(Intent(Intent.ACTION_VIEW, entry.system.lookup))
-        else openLocal(entry.person)
-    }
+    fun open(entry: Entry) { openEntry(entry) }
     fun add() {
         if (device.enabled) sheet = "add" else addLocal()
     }
@@ -169,7 +169,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                     Column(Modifier.fillMaxWidth()) {
                         Spacer(Modifier.height(28.dp))
                         Row(Modifier.padding(horizontal = 15.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(34.dp).clip(CircleShape).clickable { sheet = "card" }, contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(34.dp).clip(CircleShape).clickable { if(card==null) sheet="card" else navigate("card") }, contentAlignment = Alignment.Center) {
                                 if (card != null) HomeAvatar(card,p,30) else Glyph("person",p.muted,24)
                             }
                             Spacer(Modifier.width(10.dp))
@@ -190,7 +190,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                             BasicTextField(query,updateQuery,singleLine = true,
                                 textStyle = TextStyle(color = p.ink,fontSize = 14.sp),
                                 cursorBrush = SolidColor(p.cobalt),
-                                modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search contacts" },
+                                modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { if(it.isFocused) navigate("search") }.semantics { contentDescription = "Search contacts" },
                                 decorationBox = { inner ->
                                     Box {
                                         if (query.isEmpty()) Text(if (all.isEmpty()) "Search contacts" else "Search ${all.size} contacts...",
@@ -227,7 +227,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                         Row(Modifier.padding(horizontal = 15.dp).fillMaxWidth().heightIn(min = 70.dp)
                             .shadow(2.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp))
                             .background(p.card).border(1.dp,p.rule,RoundedCornerShape(11.dp))
-                            .clickable { if (card == null) sheet = "card" else open(card) }
+                            .clickable { if (card == null) sheet = "card" else navigate("card") }
                             .padding(11.dp),verticalAlignment = Alignment.CenterVertically) {
                             if (card != null) Box {
                                 HomeAvatar(card,p,49)
@@ -352,10 +352,10 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                     val active = title == "Favorites" && stars || title == "Contacts" && !stars
                     Column(Modifier.weight(1f).testTag("nav-" + title).heightIn(min=48.dp).clickable {
                         when(title) {
-                            "Favorites" -> { updateStars(true);label=null;scope.launch { lazyState.scrollToItem(0) } }
+                            "Favorites" -> { navigate("favorites") }
                             "Contacts" -> { updateStars(false);label=null;scope.launch { lazyState.scrollToItem(0) } }
-                            "Groups" -> sheet="groups"
-                            "Fix & Manage" -> sheet="manage"
+                            "Groups" -> navigate("groups")
+                            "Fix & Manage" -> navigate("duplicates")
                             else -> sheet="settings"
                         }
                     }.padding(horizontal=2.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
@@ -388,7 +388,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 if(ordered.isEmpty()) SheetRow("plus","Add person","Create your contact first.",p) { sheet=null;add() }
                 if (ordered.isNotEmpty()) OutlinedTextField(cardQuery,{ cardQuery=it },label={ Text("Find your contact") },singleLine=true,modifier=Modifier.fillMaxWidth())
                 val candidates = ordered.filter { it.person.name.contains(cardQuery.trim(),ignoreCase=true) }
-                candidates.take(40).forEach { entry -> SheetRow("person",entry.person.name,"Use as My Card",p) { device.setCard(entry.person.id);cardQuery="";sheet=null } }
+                candidates.take(40).forEach { entry -> SheetRow("person",entry.person.name,"Use as My Card",p) { device.setCard(entry.person.id);cardQuery="";sheet=null;navigate("card") } }
                 if(candidates.size>40) Text("Type a name to narrow the list.",fontSize=12.sp,color=p.muted)
             }
             "add" -> {
@@ -416,7 +416,10 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 if(device.enabled) SheetRow("settings","Refresh device contacts","Reload the current device directory.",p) { device.reload();sheet=null }
                 SheetRow("person","My Card","Choose your own contact.",p) { sheet="card" }
                 SheetRow("plus","Add person","Create a contact.",p) { sheet=null;add() }
-                if(currentSheet=="menu") SheetRow("groups","Groups","Browse contact labels.",p) { sheet="groups" }
+                if(currentSheet=="menu") SheetRow("groups","Groups","Browse contact labels.",p) { sheet=null;navigate("groups") }
+                SheetRow("merge","Merge & Fix Duplicates","Review private duplicates.",p) { sheet=null;navigate("duplicates") }
+                SheetRow("export","Import, Export & Backup","Manage selected local files.",p) { sheet=null;navigate("import") }
+                SheetRow("trash","Recently Deleted","Review private deleted contacts.",p) { sheet=null;navigate("trash") }
                 if(currentSheet=="manage" && device.enabled) SheetRow("contacts","Open device contacts","Edit or manage contacts in the system app with your confirmation.",p) {
                     sheet=null;openIntent(Intent(Intent.ACTION_VIEW,ContactsContract.Contacts.CONTENT_URI))
                 }
@@ -446,7 +449,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         }
     }
 }
-@Composable private fun SheetRow(icon:String,title:String,subtitle:String,p:HomeColors,action:()->Unit) {
+@Composable internal fun SheetRow(icon:String,title:String,subtitle:String,p:HomeColors,action:()->Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(p.row)
         .border(1.dp,p.rule,RoundedCornerShape(13.dp)).clickable(onClick=action).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
         Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(p.pill),contentAlignment=Alignment.Center) { Glyph(icon,p.cobalt,20) }
@@ -454,7 +457,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         Glyph("chevron",p.muted,16)
     }
 }
-@Composable private fun HomeAvatar(entry:Entry,p:HomeColors,size:Int) {
+@Composable internal fun HomeAvatar(entry:Entry,p:HomeColors,size:Int) {
     val ctx=LocalContext.current
     val photo=entry.system?.photo
     val image by produceState<ImageBitmap?>(null,photo) {
@@ -478,7 +481,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
             ?: Text(initials,fontSize=(size*.42f).sp,color=if(isSystemInDarkTheme()) p.cobalt else pair.second,fontWeight=FontWeight.Medium,maxLines=1)
     }
 }
-@Composable private fun IconTap(icon:String,label:String,color:Color,enabled:Boolean=true,action:()->Unit) {
+@Composable internal fun IconTap(icon:String,label:String,color:Color,enabled:Boolean=true,action:()->Unit) {
     Box(Modifier.size(width=48.dp,height=48.dp).semantics { contentDescription=label }.clip(RoundedCornerShape(10.dp)).clickable(enabled=enabled,onClick=action),
         contentAlignment=Alignment.Center) { Glyph(icon,if(enabled) color else color.copy(alpha=.28f),24) }
 }
@@ -495,6 +498,35 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
             }
             fun rect(x:Float,y:Float,w:Float,h:Float,r:Float,fill:Boolean=false) = drawRoundRect(color,androidx.compose.ui.geometry.Offset(x,y),androidx.compose.ui.geometry.Size(w,h),androidx.compose.ui.geometry.CornerRadius(r,r),style=if(fill) androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
             when(name) {
+                "back" -> path { moveTo(15f,4f);lineTo(7f,12f);lineTo(15f,20f) }
+                "edit" -> { path { moveTo(4f,20f);lineTo(5f,15f);lineTo(17f,3f);lineTo(21f,7f);lineTo(9f,19f);close() };line(14f,6f,18f,10f) }
+                "more" -> { circle(12f,5f,1.6f,true);circle(12f,12f,1.6f,true);circle(12f,19f,1.6f,true) }
+                "email" -> {rect(2f,5f,20f,14f,1.5f);path{moveTo(2f,6f);lineTo(12f,14f);lineTo(22f,6f)};line(2f,19f,9f,12f);line(15f,12f,22f,19f)}
+                "video" -> {rect(2f,6f,13f,12f,2f);path{moveTo(15f,10f);lineTo(22f,6f);lineTo(22f,18f);lineTo(15f,14f);close()}}
+                "briefcase" -> {rect(2f,7f,20f,14f,2f);path{moveTo(8f,7f);lineTo(8f,3f);lineTo(16f,3f);lineTo(16f,7f)};line(2f,13f,22f,13f);rect(10f,11f,4f,4f,1f)}
+                "tag" -> {path{moveTo(3f,12f);lineTo(12f,3f);lineTo(20f,3f);lineTo(22f,5f);lineTo(22f,13f);lineTo(13f,22f);close()};circle(16.5f,8f,1.6f)}
+                "note" -> {rect(3f,5f,17f,17f,2f);path{moveTo(9f,16f);lineTo(10f,12f);lineTo(20f,2f);lineTo(23f,5f);lineTo(13f,15f);close()}}
+                "share" -> {circle(5f,12f,2.7f);circle(19f,4f,2.7f);circle(19f,20f,2.7f);line(7.5f,10.5f,16.5f,5.5f);line(7.5f,13.5f,16.5f,18.5f)}
+                "send" -> path{moveTo(2f,3f);lineTo(22f,12f);lineTo(2f,21f);lineTo(6f,12f);lineTo(2f,3f);moveTo(6f,12f);lineTo(22f,12f)}
+                "export" -> {rect(4f,7f,16f,15f,2f);line(12f,12f,12f,2f);path{moveTo(8f,6f);lineTo(12f,2f);lineTo(16f,6f)}}
+                "copy" -> {rect(3f,7f,13f,15f,1.5f);path{moveTo(8f,7f);lineTo(8f,2f);lineTo(16f,2f);lineTo(21f,7f);lineTo(21f,17f);lineTo(16f,17f)}}
+                "qr" -> {rect(2f,2f,8f,8f,0.4f);rect(14f,2f,8f,8f,0.4f);rect(2f,14f,8f,8f,0.4f);rect(5f,5f,2f,2f,0f,true);rect(17f,5f,2f,2f,0f,true);rect(5f,17f,2f,2f,0f,true);listOf(14f to 14f,18f to 14f,14f to 18f,20f to 20f).forEach{rect(it.first,it.second,2f,2f,0f,true)}}
+                "birthday" -> {rect(2f,12f,20f,9f,2f);path{moveTo(2f,15f);cubicTo(5f,18f,7f,12f,11f,15f);cubicTo(15f,18f,17f,12f,22f,15f)};line(12f,12f,12f,7f);path(true){moveTo(12f,2f);cubicTo(8f,7f,10f,9f,12f,8f);cubicTo(16f,8f,14f,4f,12f,2f)}}
+                "globe" -> {circle(12f,12f,10f);path{moveTo(12f,2f);cubicTo(4f,7f,4f,17f,12f,22f);cubicTo(20f,17f,20f,7f,12f,2f)};line(2f,12f,22f,12f)}
+                "pin" -> {path{moveTo(12f,22f);cubicTo(10f,20f,3f,13f,4f,8f);cubicTo(5f,0f,19f,0f,20f,8f);cubicTo(21f,13f,14f,20f,12f,22f)};circle(12f,9f,3f)}
+                "info" -> {circle(12f,12f,10f);circle(12f,7f,1f,true);line(12f,11f,12f,17f)}
+                "restore" -> {path{moveTo(9f,4f);lineTo(3f,10f);lineTo(9f,16f);moveTo(3f,10f);lineTo(14f,10f);cubicTo(22f,10f,23f,21f,14f,21f)}}
+                "trash" -> {line(3f,6f,21f,6f);path{moveTo(6f,6f);lineTo(7f,21f);lineTo(17f,21f);lineTo(18f,6f);moveTo(9f,6f);lineTo(9f,3f);lineTo(15f,3f);lineTo(15f,6f)};line(10f,9f,10f,18f);line(14f,9f,14f,18f)}
+                "refresh" -> {path{moveTo(4f,10f);cubicTo(5f,0f,18f,1f,20f,8f);lineTo(20f,3f);moveTo(20f,8f);lineTo(15f,8f);moveTo(20f,14f);cubicTo(19f,24f,6f,23f,4f,16f);lineTo(4f,21f);moveTo(4f,16f);lineTo(9f,16f)}}
+                "shield" -> {path{moveTo(12f,2f);lineTo(21f,6f);lineTo(20f,13f);cubicTo(19f,18f,15f,21f,12f,22f);cubicTo(9f,21f,5f,18f,4f,13f);lineTo(3f,6f);close()};path{moveTo(8f,12f);lineTo(11f,15f);lineTo(16f,9f)}}
+                "file","sim" -> {path{moveTo(5f,2f);lineTo(15f,2f);lineTo(20f,7f);lineTo(20f,22f);lineTo(5f,22f);close();moveTo(15f,2f);lineTo(15f,7f);lineTo(20f,7f)};if(name=="file"){line(8f,12f,17f,12f);line(8f,16f,17f,16f)}else{rect(8f,12f,9f,7f,1f);line(12f,12f,12f,19f)}}
+                "cloud" -> {path{moveTo(5f,18f);cubicTo(-1f,16f,2f,8f,7f,9f);cubicTo(6f,0f,20f,1f,20f,10f);cubicTo(27f,12f,23f,20f,17f,18f)};line(12f,22f,12f,11f);path{moveTo(8f,15f);lineTo(12f,11f);lineTo(16f,15f)}}
+                "folder" -> path{moveTo(2f,5f);lineTo(9f,5f);lineTo(12f,8f);lineTo(22f,8f);lineTo(22f,21f);lineTo(2f,21f);close()}
+                "warning" -> {circle(12f,12f,10f);line(12f,6f,12f,13f);circle(12f,17f,1f,true)}
+                "check" -> path{moveTo(4f,12f);lineTo(9f,17f);lineTo(21f,5f)}
+                "merge","reorder" -> {path{moveTo(3f,5f);lineTo(12f,5f);lineTo(20f,12f);moveTo(15f,7f);lineTo(20f,12f);lineTo(15f,17f);moveTo(3f,19f);lineTo(12f,19f);lineTo(15f,16f)}}
+                "home" -> path{moveTo(2f,11f);lineTo(12f,2f);lineTo(22f,11f);moveTo(5f,9f);lineTo(5f,22f);lineTo(19f,22f);lineTo(19f,9f);moveTo(10f,22f);lineTo(10f,14f);lineTo(14f,14f);lineTo(14f,22f)}
+                "school" -> path{moveTo(1f,9f);lineTo(12f,3f);lineTo(23f,9f);lineTo(12f,15f);close();moveTo(5f,12f);lineTo(5f,19f);lineTo(12f,22f);lineTo(19f,19f);lineTo(19f,12f)}
                 "plus" -> {line(12f,4f,12f,20f);line(4f,12f,20f,12f)}
                 "menu" -> {listOf(6f,12f,18f).forEach{line(3f,it,21f,it)}}
                 "close" -> {line(6f,6f,18f,18f);line(18f,6f,6f,18f)}

@@ -11,7 +11,7 @@ Use an empty emulator or simulator with invented contacts. Do not import a real 
 | Add two people named “তারা” at “Paper Lab”, one with a fictional phone ending in 0142 and the other 0143 | Identical rows show “Phone ends in 0142” and “Phone ends in 0143”, not full numbers; open the second and verify only that contact changes |
 | Add a name in Bengali, e.g. “তারা” | Script displays intact; searching “তর” does not match |
 | Start a note edit and cancel; dismiss a delete prompt | Existing contact remains unchanged |
-| Close/reopen; delete the contact; close/reopen | Edits survive relaunch, confirmed deletion persists |
+| Close/reopen; delete the contact; close/reopen | Edits survive relaunch, confirmed deletion moves the contact to Recently Deleted; explicit restore or permanent deletion behaves as selected |
 | Enter a service-code-like phone string or email with a query | Record can be saved as text; no corresponding external action |
 | Use large text, dark appearance, rotation and screen reader | Rows stay navigable, names/actions read in order; log native observations |
 | Review a simulated missing/corrupted/unsupported store | Missing initializes empty; corrupt/unrecognized data does not silently reset |

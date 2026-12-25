@@ -4,6 +4,11 @@ struct Person: Identifiable, Codable, Hashable {
   var id = UUID()
   var name = "", organization = "", phone = "", email = "", note = ""
   var favorite = false
+  var alternatePhones: [String]?
+  var alternateEmails: [String]?
+  var labels: [String]?
+  var numbers: [String] { ([phone] + (alternatePhones ?? [])).filter { !$0.isEmpty } }
+  var addresses: [String] { ([email] + (alternateEmails ?? [])).filter { !$0.isEmpty } }
 
   var trimmed: Person {
     var c = self
@@ -17,6 +22,9 @@ struct Person: Identifiable, Codable, Hashable {
   var valid: Bool {
     !name.cleaned.isEmpty && name.utf16.count <= 120 && organization.utf16.count <= 160
       && phone.utf16.count <= 80 && email.utf16.count <= 254 && note.utf16.count <= 2000
+      && (alternatePhones ?? []).count <= 50 && (alternatePhones ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 80 }
+      && (alternateEmails ?? []).count <= 50 && (alternateEmails ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 254 }
+      && (labels ?? []).count <= 100 && (labels ?? []).allSatisfy { !$0.cleaned.isEmpty && $0.utf16.count <= 80 }
   }
   var dialDigits: String? {
     let text = phone.cleaned
@@ -120,8 +128,8 @@ enum Directory {
     return all.filter { c in
       (!stars || c.favorite)
         && (q.isEmpty
-          || [c.name, c.organization, c.email, c.phone].contains { $0.folded.contains(q) }
-          || (digits.map { phoneDigits(c.phone).contains($0) } ?? false))
+          || ([c.name, c.organization, c.note] + c.addresses + c.numbers + (c.labels ?? [])).contains { $0.folded.contains(q) }
+          || (digits.map { needle in c.numbers.contains { phoneDigits($0).contains(needle) } } ?? false))
     }
     .sorted { a, b in
       a.name.folded == b.name.folded
@@ -134,24 +142,76 @@ enum Directory {
     return all.filter { $0.id != c.id } + [c]
   }
 }
+struct DeletedPerson: Codable, Identifiable, Hashable {
+  let person: Person
+  let deletedAt: Date
+  var id: UUID { person.id }
+  var daysLeft: Int { max(0, Int(ceil((deletedAt.addingTimeInterval(30 * 86400).timeIntervalSinceNow) / 86400))) }
+}
+struct LocalBackup: Codable, Identifiable {
+  var id = UUID()
+  let date: Date
+  let contacts: [Person]
+}
+enum LocalMaintenance {
+  static func duplicateGroups(_ rows: [Person]) -> [[Person]] {
+    Dictionary(grouping: rows, by: { $0.name.cleaned.folded }).values.filter { $0.count > 1 }
+      .map { $0.sorted { $0.id.uuidString < $1.id.uuidString } }.sorted { $0[0].id.uuidString < $1[0].id.uuidString }
+  }
+  static func merge(_ rows: [Person]) -> Person? {
+    guard var winner = rows.first, rows.count > 1,
+          rows.allSatisfy({ $0.name == winner.name && ($0.organization.isEmpty || winner.organization.isEmpty || $0.organization == winner.organization) }) else { return nil }
+    let organizations = Set(rows.map(\.organization).filter { !$0.isEmpty })
+    guard organizations.count <= 1 else { return nil }
+    // An identical name can belong to different people. Demand a contact detail
+    // present in every record before exposing a merge action.
+    func identity(_ row: Person) -> Set<String> {
+      Set(row.numbers.filter { Person(phone: $0).dialDigits != nil }.map { "phone:" + $0 }
+        + row.addresses.filter { Person(email: $0).mailAddress != nil }.map { "email:" + $0 })
+    }
+    let common = rows.dropFirst().reduce(identity(winner)) { $0.intersection(identity($1)) }
+    guard !common.isEmpty else { return nil }
+    func unique(_ values: [String]) -> [String] {
+      var seen = Set<String>()
+      return values.filter { seen.insert($0).inserted }
+    }
+    let numbers = unique(rows.flatMap(\.numbers)), addresses = unique(rows.flatMap(\.addresses))
+    winner.organization = organizations.first ?? ""
+    winner.phone = numbers.first ?? ""; winner.alternatePhones = Array(numbers.dropFirst())
+    winner.email = addresses.first ?? ""; winner.alternateEmails = Array(addresses.dropFirst())
+    winner.note = unique(rows.map(\.note).filter { !$0.isEmpty }).joined(separator: "\n")
+    winner.labels = unique(rows.flatMap { $0.labels ?? [] })
+    winner.favorite = rows.contains { $0.favorite }
+    return winner.valid ? winner : nil
+  }
+}
 struct BookFile {
   let url: URL
   struct Document: Codable {
     var version: Int
     var contacts: [Person]
+    var trash: [DeletedPerson]?
+    var backups: [LocalBackup]?
+    var labels: [String]?
   }
-  func read() throws -> [Person] {
+  func read() throws -> [Person] { try readDocument().contacts }
+  func readDocument() throws -> Document {
     let bytes: Data
     do { bytes = try Data(contentsOf: url) } catch let e as CocoaError
       where e.code == .fileReadNoSuchFile
-    { return [] }
+    { return Document(version: 1, contacts: []) }
     let doc = try JSONDecoder().decode(Document.self, from: bytes)
     guard doc.version == 1, Set(doc.contacts.map(\.id)).count == doc.contacts.count,
-      doc.contacts.allSatisfy(\.valid)
+      doc.contacts.allSatisfy(\.valid),
+      (doc.trash ?? []).allSatisfy({ $0.person.valid }),
+      Set((doc.trash ?? []).map(\.id)).count == (doc.trash ?? []).count,
+      Set(doc.contacts.map(\.id)).isDisjoint(with: (doc.trash ?? []).map(\.id)),
+      (doc.backups ?? []).allSatisfy({ $0.contacts.allSatisfy(\.valid) })
     else { throw BookError.unreadable }
-    return doc.contacts
+    return doc
   }
-  func write(_ all: [Person]) throws {
+  func write(_ all: [Person]) throws { try writeDocument(Document(version: 1, contacts: all)) }
+  func writeDocument(_ document: Document) throws {
     let dir = url.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     #if os(iOS)
@@ -160,7 +220,7 @@ struct BookFile {
       policy.isExcludedFromBackup = true
       try protectedDirectory.setResourceValues(policy)
     #endif
-    let bytes = try JSONEncoder().encode(Document(version: 1, contacts: all))
+    let bytes = try JSONEncoder().encode(document)
     #if os(iOS)
       try bytes.write(to: url, options: [.atomic, .completeFileProtection])
     #else
