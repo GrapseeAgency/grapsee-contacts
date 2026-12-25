@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -206,7 +207,7 @@ internal fun Modifier.contactCardSegment(p:HomeColors,first:Boolean,last:Boolean
     }
 }
 @Composable private fun Chip(text:String,selected:Boolean,p:HomeColors,click:()->Unit){
-    Box(Modifier.heightIn(min=29.dp).clip(RoundedCornerShape(19.dp)).background(if(selected)p.pill else p.header)
+    Box(Modifier.semantics{this.selected=selected}.heightIn(min=29.dp).clip(RoundedCornerShape(19.dp)).background(if(selected)p.pill else p.header)
         .then(if(selected)Modifier else Modifier.border(1.dp,p.rule,RoundedCornerShape(19.dp))).clickable(onClick=click).padding(horizontal=12.dp,vertical=6.dp),contentAlignment=Alignment.Center){
         Text(text,color=if(selected)p.cobalt else p.ink,fontSize=12.sp,fontWeight=if(selected)FontWeight.Medium else FontWeight.Normal)
     }
@@ -326,35 +327,55 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         else Glyph("chevron",p.muted,16)
     }
 }
-@Composable internal fun PeopleSearchPage(entries:List<Entry>,p:HomeColors,query:String,onQueryChange:(String)->Unit,onBack:()->Unit,
+/** Keep the last search position and choices when opening one result; never persist it to a Bundle. */
+internal class SearchViewportState(initialQuery:String="",initialAutofocus:Boolean=false){
+    var query by mutableStateOf(initialQuery)
+    var mode by mutableStateOf("All")
+    var reverse by mutableStateOf(false)
+    var autofocus by mutableStateOf(initialAutofocus)
+    var resetResults by mutableStateOf(false)
+    val scroll=LazyListState()
+}
+@Composable internal fun PeopleSearchPage(entries:List<Entry>,p:HomeColors,viewport:SearchViewportState,onBack:()->Unit,
     open:(Entry)->Unit,communicate:(Entry,Boolean)->Unit,voice:VoiceControl,metadata:PeopleMetadata,isDevice:Boolean=entries.any{it.system!=null},onSubpageChanged:(Boolean)->Unit={}){
-    var mode by remember(isDevice){mutableStateOf("All")};var reverse by remember(isDevice){mutableStateOf(false)};var filter by remember(isDevice){mutableStateOf(false)}
+    val query=viewport.query
+    val onQueryChange:(String)->Unit={if(it!=viewport.query){viewport.query=it;viewport.resetResults=true}}
+    val mode=viewport.mode
+    val reverse=viewport.reverse
+    var filter by remember(isDevice){mutableStateOf(false)}
     val focus=LocalFocusManager.current
     val keyboard=LocalSoftwareKeyboardController.current
-    val scroll=rememberLazyListState()
-    var autofocus by remember(isDevice){mutableStateOf(true)}
-    fun showFilters(){if(voice.listening)voice.startOrStop();focus.clearFocus();keyboard?.hide();autofocus=false;filter=true}
-    fun exitFilters(){focus.clearFocus();keyboard?.hide();filter=false}
+    val scroll=viewport.scroll
+    fun hideSearchKeyboard(){viewport.autofocus=false;focus.clearFocus();keyboard?.hide()}
+    fun showFilters(){if(voice.listening)voice.startOrStop();hideSearchKeyboard();filter=true}
+    fun exitFilters(){hideSearchKeyboard();filter=false}
+    LaunchedEffect(viewport){if(!viewport.autofocus)hideSearchKeyboard()}
+    LaunchedEffect(filter,viewport.resetResults){
+        if(!filter&&viewport.resetResults){scroll.scrollToItem(0);viewport.resetResults=false}
+    }
     SideEffect{onSubpageChanged(filter)}
     val modes=listOf("All","Phone","Email","Company","Notes","Favorites")
-    val found=filterPeople(entries,query,mode,metadata::groups).let{if(reverse)it.reversed()else it}
-    val labeled=if(query.isBlank())emptyList()else found.flatMap{e->metadata.groups(e).sorted().map{it to e}}
-    val cues=peopleCues(entries)
-    fun select(e:Entry){metadata.rememberQuery(query);open(e)}
-    BackHandler{if(filter)exitFilters()else onBack()}
+    val found=remember(entries,query,mode,reverse,metadata.labels){
+        filterPeople(entries,query,mode,metadata::groups).let{if(reverse)it.reversed()else it}
+    }
+    val labeled=remember(found,query,metadata.labels){if(query.isBlank())emptyList()else found.flatMap{e->metadata.groups(e).sorted().map{it to e}}}
+    val cues=remember(entries){peopleCues(entries)}
+    fun select(e:Entry){metadata.rememberQuery(query);hideSearchKeyboard();open(e)}
+    fun back(){hideSearchKeyboard();onBack()}
+    BackHandler{if(filter)exitFilters()else back()}
     if(filter){
         PeopleToolPage("Search filters",if(isDevice)"Device contacts · read-only"else"Private Grapsee contacts",p,::exitFilters,"search-filters-page",
             action={TextButton(onClick=::exitFilters){Text("Done",color=p.cobalt)}}){
             item{H("MATCH IN",p)}
             item{Card(p){modes.forEachIndexed{i,title->
-                ToolChoice("search",title,if(mode==title)"Selected"else"Search this field",p,mode==title){mode=title}
+                ToolChoice("search",title,if(mode==title)"Selected"else"Search this field",p,mode==title){if(viewport.mode!=title){viewport.mode=title;viewport.resetResults=true}}
                 if(i<modes.lastIndex)HorizontalDivider(color=p.rule)
             }}}
             item{H("SORT ORDER",p)}
             item{Card(p){
-                ToolChoice("sliders","A–Z","Ascending by name",p,!reverse){reverse=false}
+                ToolChoice("sliders","A–Z","Ascending by name",p,!reverse){if(viewport.reverse){viewport.reverse=false;viewport.resetResults=true}}
                 HorizontalDivider(color=p.rule)
-                ToolChoice("sliders","Z–A","Descending by name",p,reverse){reverse=true}
+                ToolChoice("sliders","Z–A","Descending by name",p,reverse){if(!viewport.reverse){viewport.reverse=true;viewport.resetResults=true}}
             }}
             item{Text("Search filters only change which contacts are shown. They do not edit saved contacts.",color=p.muted,fontSize=12.sp)}
         }
@@ -363,12 +384,12 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
     Column(Modifier.fillMaxSize().background(p.canvas)){
         Spacer(Modifier.height(21.dp))
         Row(Modifier.padding(end=15.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            IconTap("back","Back",p.ink,action=onBack)
-            Input(query,onQueryChange,"Search contacts",p,Modifier.weight(1f),autofocus,{metadata.rememberQuery(query)},voice,::showFilters)
+            IconTap("back","Back",p.ink,action=::back)
+            Input(query,onQueryChange,"Search contacts",p,Modifier.weight(1f),viewport.autofocus,{metadata.rememberQuery(query);viewport.autofocus=false},voice,::showFilters)
         }
         Spacer(Modifier.height(15.dp))
         LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            items(modes){title->Chip(if(title=="Favorites")"★ Favorites"else title,mode==title,p){mode=title}}
+            items(modes){title->Chip(if(title=="Favorites")"★ Favorites"else title,mode==title,p){if(viewport.mode!=title){viewport.mode=title;viewport.resetResults=true}}}
         }
         Spacer(Modifier.height(12.dp));HorizontalDivider(color=p.rule)
         LazyColumn(Modifier.weight(1f).testTag("contact-search-results"),state=scroll,contentPadding=PaddingValues(top=16.dp,bottom=16.dp)){
@@ -388,7 +409,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                 }
                 Spacer(Modifier.height(19.dp));H("MATCHING CONTACTS (${found.size})",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
             }
-            Rows(found,p,metadata,query,search=true,identityEntries=entries,open=::select,communicate={e,m->metadata.rememberQuery(query);communicate(e,m)})
+            Rows(found,p,metadata,query,search=true,identityEntries=entries,open=::select,communicate={e,m->metadata.rememberQuery(query);hideSearchKeyboard();communicate(e,m)})
             if(labeled.isNotEmpty()){
                 item{Spacer(Modifier.height(18.dp));H("RESULTS FROM LABELS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))}
                 itemsIndexed(labeled,key={_,it->it.first.length.toString()+":"+it.first+":"+it.second.person.id}){i,(label,e)->
@@ -405,22 +426,30 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         }
     }
 }
-@Composable internal fun PeopleFavoritesPage(entries:List<Entry>,p:HomeColors,isDevice:Boolean,onBack:()->Unit,open:(Entry)->Unit,
+internal class FavoritesViewportState{
+    val query=mutableStateOf("")
+    val mode=mutableStateOf(GROUP_ALL)
+    val reverse=mutableStateOf(false)
+    val scroll=LazyListState()
+}
+@Composable internal fun PeopleFavoritesPage(entries:List<Entry>,p:HomeColors,isDevice:Boolean,viewport:FavoritesViewportState,onBack:()->Unit,open:(Entry)->Unit,
     communicate:(Entry,Boolean)->Unit,add:()->Unit,favorite:(Entry,Boolean)->Unit,metadata:PeopleMetadata,myCard:Entry?=null,onSubpageChanged:(Boolean)->Unit={}){
-    var query by remember(isDevice){mutableStateOf("")};var mode by remember(isDevice){mutableStateOf(GROUP_ALL)};var reverse by remember(isDevice){mutableStateOf(false)}
+    var query by viewport.query;var mode by viewport.mode;var reverse by viewport.reverse
     var tool by remember(isDevice){mutableStateOf("")};var chooser by remember(isDevice){mutableStateOf("")}
     val focus=LocalFocusManager.current
     val keyboard=LocalSoftwareKeyboardController.current
-    val scroll=rememberLazyListState()
+    val scroll=viewport.scroll
+    fun select(entry:Entry){focus.clearFocus();keyboard?.hide();open(entry)}
+    fun useNumber(entry:Entry,message:Boolean){focus.clearFocus();keyboard?.hide();communicate(entry,message)}
     fun showTool(value:String){focus.clearFocus();keyboard?.hide();tool=value;chooser=""}
     fun closeTool(){focus.clearFocus();keyboard?.hide();tool="";chooser=""}
     SideEffect{onSubpageChanged(tool.isNotEmpty())}
     LaunchedEffect(isDevice,entries.isEmpty()){if(isDevice&&entries.isEmpty()){query="";chooser="";tool="";mode=GROUP_ALL}}
-    val favorites=filterPeople(entries,"","Favorites",metadata::groups)
+    val favorites=remember(entries,metadata.labels){filterPeople(entries,"","Favorites",metadata::groups)}
     val favoriteIds=favorites.filter{it.phones.any{n->Contact(phone=n).dialDigits()!=null}}.mapTo(mutableSetOf()){it.person.id}
     val pinIds=reconcilePinOrder(metadata.pins(isDevice),favoriteIds)
     val pins=pinIds.mapNotNull{id->favorites.find{it.person.id==id}}
-    val cues=peopleCues(entries)
+    val cues=remember(entries){peopleCues(entries)}
     val labels=featuredLabels(favorites.flatMap{metadata.groups(it)}.distinct().sorted(),listOf("VIP","Family","Work"))
     LaunchedEffect(isDevice,entries,pinIds){if(isDevice&&entries.isNotEmpty()&&pinIds!=metadata.pins(true))metadata.setPins(true,pinIds)}
     val chips=listOf(GROUP_ALL to favorites.size,GROUP_SPEED to pins.size)+labels.map{title->groupLabelKey(title) to favorites.count{title in metadata.groups(it)}}
@@ -514,7 +543,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
               val avatar=minOf(49,(cell.value-2).toInt())
               LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 itemsIndexed(pins,key={_,e->e.person.id}){i,e->
-                    Column(Modifier.width(cell).heightIn(min=48.dp).semantics{contentDescription="Speed dial ${i+1}, "+personActionName(e,cues[e.person.id])}.clickable{if(e.phones.any{Contact(phone=it).dialDigits()!=null})communicate(e,false)else open(e)},horizontalAlignment=Alignment.CenterHorizontally){
+                    Column(Modifier.width(cell).heightIn(min=48.dp).semantics{contentDescription="Speed dial ${i+1}, "+personActionName(e,cues[e.person.id])}.clickable{if(e.phones.any{Contact(phone=it).dialDigits()!=null})useNumber(e,false)else select(e)},horizontalAlignment=Alignment.CenterHorizontally){
                         Box{HomeAvatar(e,p,avatar);Box(Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape).background(p.row),contentAlignment=Alignment.Center){Glyph("star-fill",gold,13)}}
                         Spacer(Modifier.height(4.dp));Text(e.person.name,color=p.ink,fontSize=12.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=if(wideFont)Int.MAX_VALUE else 2,overflow=if(wideFont)TextOverflow.Clip else TextOverflow.Ellipsis);Text("Speed Dial ${i+1}",fontSize=10.sp,color=p.muted,textAlign=TextAlign.Center)
                     }
@@ -523,15 +552,33 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             }
             Spacer(Modifier.height(20.dp));H("${chipTitle(mode).uppercase(Locale.ROOT)} (${found.size})",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
         }
-        Rows(found,p,metadata,star=true,identityEntries=entries,open=open,communicate=communicate)
+        Rows(found,p,metadata,star=true,identityEntries=entries,open=::select,communicate=::useNumber)
     }
 }
 
-@Composable internal fun PeopleGroupsPage(entries:List<Entry>,p:HomeColors,isDevice:Boolean,onBack:()->Unit,
+internal class GroupsViewportState{
+    var detail by mutableStateOf<String?>(null)
+        private set
+    val listSearch=mutableStateOf(false)
+    val listQuery=mutableStateOf("")
+    val detailSearch=mutableStateOf(false)
+    val detailQuery=mutableStateOf("")
+    var focusSearch by mutableStateOf(false)
+    val groupsScroll=LazyListState()
+    var detailScroll by mutableStateOf(LazyListState())
+        private set
+    fun show(key:String?){
+        if(detail==key)return
+        detail=key;detailSearch.value=false;detailQuery.value="";focusSearch=false
+        detailScroll=LazyListState()
+    }
+    fun clear(){show(null);listSearch.value=false;listQuery.value="";focusSearch=false}
+}
+@Composable internal fun PeopleGroupsPage(entries:List<Entry>,p:HomeColors,isDevice:Boolean,viewport:GroupsViewportState,onBack:()->Unit,
     open:(Entry)->Unit,communicate:(Entry,Boolean)->Unit,onOpenFavorites:()->Unit,metadata:PeopleMetadata,onSubpageChanged:(Boolean)->Unit={}){
-    var detail by remember(isDevice){mutableStateOf<String?>(null)}
-    var search by remember(isDevice){mutableStateOf(false)}
-    var query by remember(isDevice){mutableStateOf("")}
+    val detail=viewport.detail
+    var search by (if(detail==null)viewport.listSearch else viewport.detailSearch)
+    var query by (if(detail==null)viewport.listQuery else viewport.detailQuery)
     var editing by remember(isDevice){mutableStateOf(false)}
     var oldTitle by remember{mutableStateOf<String?>(null)}
     var title by remember{mutableStateOf("")}
@@ -546,17 +593,20 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
     var manageQuery by remember(isDevice){mutableStateOf("")}
     val focus=LocalFocusManager.current
     val keyboard=LocalSoftwareKeyboardController.current
-    val groupsScroll=rememberLazyListState()
-    val detailScroll=rememberLazyListState()
+    val groupsScroll=viewport.groupsScroll
+    val detailScroll=viewport.detailScroll
+    fun closeKeyboard(){viewport.focusSearch=false;focus.clearFocus();keyboard?.hide()}
+    fun select(entry:Entry){closeKeyboard();open(entry)}
+    fun useNumber(entry:Entry,message:Boolean){closeKeyboard();communicate(entry,message)}
+    fun showDetail(key:String?){closeKeyboard();viewport.show(key)}
     SideEffect{onSubpageChanged(editing||manage)}
-    LaunchedEffect(detail){detailScroll.scrollToItem(0)}
     val featured=listOf("Family","Work","Favorites","Friends")
     val allLabels=if(isDevice)entries.filter{it.system?.groupsKnown!=false}.flatMap{metadata.groups(it)}.distinct().sorted()else metadata.labels.keys.sorted()
-    val cues=peopleCues(entries)
+    val cues=remember(entries){peopleCues(entries)}
     fun membersOf(key:String)=groupMembers(entries,key,metadata::groups)
     fun featuredKey(name:String)=if(name=="Favorites")GROUP_FAVORITES else groupLabelKey(allLabels.firstOrNull{it.equals(name,true)}?:name)
     fun displayGroup(key:String)=groupTitle(key).let{if(key.startsWith("label:")&&it in setOf("Favorites","Unlabeled Contacts"))"$it (label)"else it}
-    LaunchedEffect(isDevice,entries.isEmpty()){if(isDevice&&entries.isEmpty()){detail=null;search=false;query="";editing=false;manage=false;remove=false;memberQuery="";members=emptySet();title="";oldTitle=null;discard=false;conflict=false;draftMembers=emptySet();draftTitle="";manageQuery=""}}
+    LaunchedEffect(isDevice,entries.isEmpty()){if(isDevice&&entries.isEmpty()){viewport.clear();editing=false;manage=false;remove=false;memberQuery="";members=emptySet();title="";oldTitle=null;discard=false;conflict=false;draftMembers=emptySet();draftTitle="";manageQuery=""}}
     fun beginEdit(name:String?){
         focus.clearFocus();keyboard?.hide()
         if(isDevice){manage=true;return}
@@ -576,15 +626,15 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         val safeMembers=members.intersect(live)+retained
         val saved=title.trim()
         metadata.saveLabel(old,saved,safeMembers)
-        if(detail?.startsWith("label:")==true && (old==null||detail==groupLabelKey(old)))detail=groupLabelKey(saved)
+        if(detail?.startsWith("label:")==true && (old==null||detail==groupLabelKey(old)))showDetail(groupLabelKey(saved))
         finishEdit()
     }
     fun back(){
-        focus.clearFocus();keyboard?.hide()
+        closeKeyboard()
         when{
             editing->{if(title!=draftTitle||members!=draftMembers)discard=true else finishEdit()}
             manage->{manage=false;manageQuery=""}
-            detail!=null->{detail=null;query="";search=false}
+            detail!=null->showDetail(null)
             else->onBack()
         }
     }
@@ -635,7 +685,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                 val old=oldTitle;remove=false
                 if(old!=null&&metadata.labels[old]==draftMembers){
                     metadata.removeLabel(old)
-                    if(detail==groupLabelKey(old))detail=null
+                    if(detail==groupLabelKey(old))showDetail(null)
                     finishEdit()
                 }else conflict=true
             },modifier=Modifier.fillMaxWidth()){Text("Remove label")}
@@ -652,7 +702,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             if(filtered.isEmpty())item{Card(p){Text("No matching labels.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)}}
             else items(filtered,key={name->name}){name->Card(p){
                 ToolChoice("tag",name,"${membersOf(groupLabelKey(name)).size} members",p){
-                    if(isDevice){detail=groupLabelKey(name);query="";search=false;manage=false;manageQuery=""}
+                    if(isDevice){showDetail(groupLabelKey(name));manage=false;manageQuery=""}
                     else beginEdit(name)
                 }
             }}
@@ -666,15 +716,15 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             Column(Modifier.weight(1f)){Text(detail?.let(::displayGroup)?:"Groups & Labels",fontSize=20.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
                 Text((if(detail==null)"${allLabels.size} labels • ${entries.size} contacts"else"${membersOf(detail!!).size} contacts")+" • "+(if(isDevice)"Device"else"Private"),fontSize=12.sp,color=p.muted)}
             IconTap(if(detail==null)"plus"else"edit",if(detail==null){if(isDevice)"Create label · private source only"else"Create label"}else"Edit label",p.ink,enabled=!isDevice&&(detail==null||detail?.startsWith("label:")==true)){beginEdit(detail?.let(::groupTitle))}
-            IconTap("search","Search groups",p.ink){search=!search;if(!search)query=""}
+            IconTap("search","Search groups",p.ink){search=!search;if(!search){query="";closeKeyboard()}else viewport.focusSearch=true}
         }
-        if(search){Spacer(Modifier.height(8.dp));Input(query,{query=it},if(detail==null)"Search labels"else"Search members",p,Modifier.fillMaxWidth().padding(horizontal=15.dp),true)}
+        if(search){Spacer(Modifier.height(8.dp));Input(query,{query=it},if(detail==null)"Search labels"else"Search members",p,Modifier.fillMaxWidth().padding(horizontal=15.dp),viewport.focusSearch,{closeKeyboard()})}
         Spacer(Modifier.height(18.dp))
         if(detail!=null){
             val list=filterPeople(membersOf(detail!!),query,"All",metadata::groups)
             LazyColumn(Modifier.weight(1f),state=detailScroll,contentPadding=PaddingValues(bottom=16.dp)){
                 item{H("MEMBERS (${list.size})",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))}
-                Rows(list,p,metadata,identityEntries=entries,open=open,communicate=communicate)
+                Rows(list,p,metadata,identityEntries=entries,open=::select,communicate=::useNumber)
             }
         }else LazyColumn(Modifier.weight(1f),state=groupsScroll,contentPadding=PaddingValues(bottom=16.dp)){
             item {
@@ -708,7 +758,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                                                 when{
                                                     name=="Favorites"->onOpenFavorites()
                                                     !exists&&!isDevice->beginEdit(name)
-                                                    else->{detail=key;search=false;query=""}
+                                                    else->showDetail(key)
                                                 }
                                             }.padding(9.dp),verticalAlignment=Alignment.CenterVertically){
                                                 val dark=contactsDarkTheme()
@@ -741,7 +791,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                     if(shown.isEmpty())Text("No matching labels.",Modifier.padding(14.dp),fontSize=13.sp,color=p.muted)
                     shown.forEachIndexed{i,key->
                         val name=displayGroup(key)
-                        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button){detail=key;query="";search=false}.padding(horizontal=13.dp,vertical=5.dp),contentAlignment=Alignment.CenterStart){
+                        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button){showDetail(key)}.padding(horizontal=13.dp,vertical=5.dp),contentAlignment=Alignment.CenterStart){
                             val inline=maxWidth>=280.dp&&LocalDensity.current.fontScale<=1.2f
                             val count=membersOf(key).size
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

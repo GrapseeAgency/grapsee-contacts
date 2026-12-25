@@ -24,11 +24,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,15 +38,11 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -57,7 +51,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,41 +92,54 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         }
 }
 
+/** Viewport context is kept in memory while drilling into a child screen, never in saved instance state.
+ * Book keys it to the active source/session, so provider data/filter names cannot survive revocation. */
+internal class HomeViewportState {
+    var query by mutableStateOf("")
+    var stars by mutableStateOf(false)
+    var label by mutableStateOf<String?>(null)
+    val scroll=LazyListState()
+}
+
 @Composable internal fun ContactsHome(
-    vm: BookModel, query: String, updateQuery: (String) -> Unit, stars: Boolean, updateStars: (Boolean) -> Unit,
+    vm: BookModel, all: List<Entry>, viewport: HomeViewportState,
     addLocal: () -> Unit, openEntry: (Entry) -> Unit, metadata: PeopleMetadata, navigate: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
     val p = homeColors()
     val device = vm.device
-    var label by remember(device.enabled,device.sessionGeneration) { mutableStateOf<String?>(null) }
+    val query=viewport.query
+    val stars=viewport.stars
+    val label=viewport.label
+    val updateQuery: (String) -> Unit = { viewport.query=it }
+    val updateStars: (Boolean) -> Unit = { viewport.stars=it }
     var sheet by remember(device.enabled,device.sessionGeneration) { mutableStateOf<String?>(null) }
     var filterPage by remember(device.enabled,device.sessionGeneration) { mutableStateOf(false) }
     var resetFilterScroll by remember(device.enabled,device.sessionGeneration){mutableStateOf(false)}
     var numberAction by remember(device.enabled,device.sessionGeneration) { mutableStateOf<Pair<String, Boolean>?>(null) }
     val nameSort=vm.preferences.homeDescending
-    val focus = remember { FocusRequester() }
-    val lazyState = rememberLazyListState()
+    val lazyState = viewport.scroll
     val scope = rememberCoroutineScope()
-    val all = if (device.enabled) device.directory.people.map { Entry(it.contact, it) }
-        else vm.rows.map { Entry(it, localGroups=metadata.localGroups(it.id)) }
     val ordered = remember(all) {
         val rank = Directory.visible(all.map { it.person }, "").mapIndexed { i,c -> c.id to i }.toMap()
         all.sortedBy { rank[it.person.id] ?: Int.MAX_VALUE }
     }
-    val favorites = ordered.filter { it.person.favorite }
-    val actualGroups=if(device.enabled)all.filter{it.system?.groupsKnown!=false}.flatMap{it.groups}.distinct().sorted()else metadata.labels.keys.sorted()
-    val allGroups=featuredLabels(actualGroups,listOf("Family","Work","Friends"))
+    val favorites = remember(ordered){ordered.filter { it.person.favorite }}
+    val actualGroups=remember(device.enabled,all,metadata.labels){
+        if(device.enabled)all.filter{it.system?.groupsKnown!=false}.flatMap{it.groups}.distinct().sorted()else metadata.labels.keys.sorted()
+    }
+    val allGroups=remember(actualGroups){featuredLabels(actualGroups,listOf("Family","Work","Friends"))}
     fun groupName(key:String)=groupTitle(key).let{if(key.startsWith("label:")&&it in setOf("All","Favorites","Unlabeled","Unlabeled Contacts"))"$it (label)"else if(key==GROUP_UNLABELED)"Unlabeled"else it}
-    val groupKeys=allGroups.map(::groupLabelKey)
-    val cues=peopleCues(all)
+    val groupKeys=remember(allGroups){allGroups.map(::groupLabelKey)}
+    val cues=remember(all){peopleCues(all)}
     val card = ordered.find { it.person.id == (if (device.enabled) device.deviceCard else device.localCard) }
-    val matches=filterPeople(ordered,query,if(stars)"Favorites"else"All",metadata::groups)
-    val visible=groupMembers(matches,label?:GROUP_ALL,metadata::groups).let { if(nameSort)it.reversed()else it }
-    LaunchedEffect(groupKeys,label){if(label?.let{it!=GROUP_UNLABELED&&it !in groupKeys}==true)label=null}
-    LaunchedEffect(device.enabled,device.sessionGeneration){if(device.enabled){updateStars(false);updateQuery("")}}
-    val sections = visible.groupBy { contactSection(it.person.name) }.entries
-        .sortedWith(compareBy<Map.Entry<String,List<Entry>>> { if (it.key == "#") 1 else 0 }.thenBy { if (nameSort) -it.key[0].code else it.key[0].code })
+    val matches=remember(ordered,query,stars,metadata.labels){filterPeople(ordered,query,if(stars)"Favorites"else"All",metadata::groups)}
+    val visible=remember(matches,label,nameSort,metadata.labels){groupMembers(matches,label?:GROUP_ALL,metadata::groups).let { if(nameSort)it.reversed()else it }}
+    LaunchedEffect(groupKeys,label){if(label?.let{it!=GROUP_UNLABELED&&it !in groupKeys}==true)viewport.label=null}
+    val sections = remember(visible,nameSort){
+        visible.groupBy { contactSection(it.person.name) }.entries
+            .sortedWith(compareBy<Map.Entry<String,List<Entry>>> { if (it.key == "#") 1 else 0 }.thenBy { if (nameSort) -it.key[0].code else it.key[0].code })
+    }
     fun openIntent(intent: Intent) {
         try { ctx.startActivity(intent) }
         catch (_: ActivityNotFoundException) { vm.notice = "No app is available for this action." }
@@ -162,9 +168,12 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
         else if(numbers.size>1)numberAction=live.person.id to message
         else vm.notice="No valid phone number is saved."
     }
-    val mainItemIndices = linkedMapOf<String,Int>()
-    var nextIndex = 1 // The header block is one lazy item.
-    sections.forEach { (key, list) -> mainItemIndices[key] = nextIndex; nextIndex += list.size + 1 }
+    val mainItemIndices = remember(sections){
+        buildMap {
+            var nextIndex = 1 // The header block is one lazy item.
+            sections.forEach { (key, list) -> put(key,nextIndex); nextIndex += list.size + 1 }
+        }
+    }
     val voice = rememberOnDeviceVoice(updateQuery,active=!filterPage) { vm.notice = it }
     BackHandler(enabled=filterPage){filterPage=false}
     LaunchedEffect(filterPage){if(!filterPage&&resetFilterScroll){lazyState.scrollToItem(0);resetFilterScroll=false}}
@@ -174,7 +183,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
             Triple(GROUP_UNLABELED,"Unlabeled",groupMembers(all,GROUP_UNLABELED,metadata::groups).size)
         ContactsHomeFilterPage(nameSort,vm.preferences::sortDescending,filterGroups,
             if(stars)GROUP_FAVORITES else label?:GROUP_ALL,{key->
-                updateStars(key==GROUP_FAVORITES);label=key.takeUnless{it==GROUP_ALL||it==GROUP_FAVORITES}
+                updateStars(key==GROUP_FAVORITES);viewport.label=key.takeUnless{it==GROUP_ALL||it==GROUP_FAVORITES}
                 updateQuery("");resetFilterScroll=true
             },{filterPage=false},{filterPage=false;navigate("groups")})
         return
@@ -211,17 +220,14 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                             Row(Modifier.fillMaxWidth().padding(start=10.dp),verticalAlignment=Alignment.CenterVertically){
                             Glyph("search",p.muted,20)
                             Spacer(Modifier.width(8.dp))
-                            BasicTextField(query,updateQuery,singleLine = true,
-                                textStyle = TextStyle(color = p.ink,fontSize = 14.sp),
-                                cursorBrush = SolidColor(p.cobalt),
-                                modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { if(it.isFocused) navigate("search") }.semantics { contentDescription = "Search contacts" },
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (query.isEmpty()) Text(if (all.isEmpty()) "Search contacts" else "Search ${all.size} contacts...",
-                                            color = p.muted,fontSize = 14.sp,maxLines = 1,overflow = TextOverflow.Ellipsis)
-                                        inner()
-                                    }
-                                })
+                            // This surface opens the real search editor. Do not focus and immediately destroy
+                            // a second input field (which made the keyboard bounce between pages).
+                            Box(Modifier.weight(1f).heightIn(min=48.dp)
+                                .clickable(role=Role.Button){navigate("search")}
+                                .semantics { contentDescription = "Search contacts" },contentAlignment=Alignment.CenterStart){
+                                Text(query.ifEmpty { if(all.isEmpty()) "Search contacts" else "Search ${all.size} contacts..." },
+                                    color=if(query.isEmpty())p.muted else p.ink,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
                             if (query.isNotEmpty()) IconTap("close","Clear search",p.muted,glyphSize=18) { updateQuery("") }
                             IconTap("mic",if (voice.listening) "Stop voice search" else "Voice search",
                                 if (voice.listening) p.cobalt else p.muted,glyphSize=19,action=voice.startOrStop)
@@ -229,17 +235,19 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            val chips = listOf(GROUP_ALL to all.size, GROUP_FAVORITES to favorites.size) +
+                        val chips = remember(all,groupKeys,favorites,metadata.labels){
+                            listOf(GROUP_ALL to all.size, GROUP_FAVORITES to favorites.size) +
                                 groupKeys.map { key -> key to groupMembers(all,key,metadata::groups).size } +
                                 (GROUP_UNLABELED to groupMembers(all,GROUP_UNLABELED,metadata::groups).size)
+                        }
+                        LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             items(chips,key = { it.first }) { (key,count) ->
                                 val title=groupName(key)
                                 val active = when (key) { GROUP_ALL -> !stars && label == null; GROUP_FAVORITES -> stars; else -> !stars && label == key }
-                                Column(Modifier.testTag("filter-" + title).heightIn(min = 39.dp).clip(RoundedCornerShape(18.dp))
+                                Column(Modifier.testTag("filter-" + title).semantics{selected=active}.heightIn(min = 39.dp).clip(RoundedCornerShape(18.dp))
                                     .background(if (active) p.pill else p.canvas)
                                     .then(if (active) Modifier else Modifier.border(1.dp,p.rule,RoundedCornerShape(18.dp)))
-                                    .clickable { updateStars(key == GROUP_FAVORITES); label = key.takeUnless { it == GROUP_ALL || it == GROUP_FAVORITES };scope.launch{lazyState.scrollToItem(0)} }
+                                    .clickable { updateStars(key == GROUP_FAVORITES); viewport.label = key.takeUnless { it == GROUP_ALL || it == GROUP_FAVORITES };scope.launch{lazyState.scrollToItem(0)} }
                                     .padding(horizontal = 12.dp,vertical = 5.dp),horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(title,color = if (active) p.cobalt else p.ink,fontSize = 12.sp,fontWeight = FontWeight.Medium)
                                     Text("($count)",fontSize = 11.sp,color = if (active) p.cobalt else p.muted)
@@ -351,33 +359,12 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                     }
                 }
             }
-            val firstVisible = lazyState.firstVisibleItemIndex
-            if (sections.isNotEmpty()) {
-                // Reserve rail for the list; header controls remain unobstructed.
-                val topVisible = lazyState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 1 }
-                val start = if (firstVisible == 0) (topVisible?.offset ?: Int.MAX_VALUE) else 0
-                if (start != Int.MAX_VALUE) BoxWithConstraints(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(19.dp).padding(end=3.dp)) {
-                    val density = androidx.compose.ui.platform.LocalDensity.current
-                    val railTop = with(density) { start.coerceAtLeast(0).toDp() }.coerceAtMost(maxHeight)
-                    if(maxHeight - railTop > 88.dp) Column(Modifier.padding(top=railTop).heightIn(max=maxHeight-railTop)
-                        .clip(RoundedCornerShape(9.dp)).background(p.rail).verticalScroll(rememberScrollState()).padding(vertical=4.dp),
-                        horizontalAlignment=Alignment.CenterHorizontally) {
-                        Text("•",fontSize=12.sp,color=p.muted)
-                        (('A'..'Z').map(Char::toString) + "#").forEach { letter ->
-                            Text(letter,color=if(mainItemIndices.containsKey(letter)) p.cobalt else p.muted.copy(alpha=.7f),
-                                fontSize=10.sp,lineHeight=12.sp,modifier=Modifier.width(18.dp).heightIn(min=12.dp)
-                                    .clickable(enabled=mainItemIndices.containsKey(letter)) {
-                                        mainItemIndices[letter]?.let { index -> scope.launch { lazyState.scrollToItem(index) } }
-                                    },textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                        }
-                    }
-                }
-            }
+            if(sections.isNotEmpty()) ContactsAlphabetRail(lazyState,mainItemIndices,p)
         }
         ContactsNavigation(p,if(stars)"favorites"else"list"){key->
             when(key){
                 "favorites"->navigate("favorites")
-                "list"->{updateStars(false);updateQuery("");label=null;scope.launch{lazyState.scrollToItem(0)}}
+                "list"->{updateStars(false);updateQuery("");viewport.label=null;scope.launch{lazyState.scrollToItem(0)}}
                 "groups"->navigate("groups")
                 "manage"->navigate("manage")
                 else->navigate("account")
@@ -389,7 +376,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
             sheet=null;if(device.canUseDevice())openIntent(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE))else vm.notice="Device contacts are no longer available."
         }
         SheetRow("plus","Add to private Grapsee address book","Switch to your private directory and create a contact.",p) {
-            sheet=null;metadata.clearDeviceSession();device.disconnect();label=null;updateStars(false);updateQuery("");addLocal()
+            sheet=null;metadata.clearDeviceSession();device.disconnect();viewport.label=null;updateStars(false);updateQuery("");addLocal()
         }
     }
     numberAction?.let { (id,message) ->
@@ -403,6 +390,37 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                     if(live!=null&&(live.system==null||device.canUseDevice())&&phone in live.phones)callOrMessage(phone,message)
                     else vm.notice="That contact number is no longer available."
                 }
+            }
+        }
+    }
+}
+
+/** Read pixel-by-pixel scroll offset inside the rail, not in the entire directory composition. */
+@Composable private fun BoxScope.ContactsAlphabetRail(state:LazyListState,indices:Map<String,Int>,p:HomeColors){
+    val scope=rememberCoroutineScope()
+    val start by remember(state){derivedStateOf{
+        if(state.firstVisibleItemIndex==0)state.layoutInfo.visibleItemsInfo.firstOrNull{it.index==1}?.offset?:Int.MAX_VALUE else 0
+    }}
+    if(start==Int.MAX_VALUE)return
+    BoxWithConstraints(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(19.dp).padding(end=3.dp)){
+        val density=androidx.compose.ui.platform.LocalDensity.current
+        val railTop=with(density){start.coerceAtLeast(0).toDp()}.coerceAtMost(maxHeight)
+        if(maxHeight-railTop>88.dp)Column(Modifier.padding(top=railTop).heightIn(max=maxHeight-railTop)
+            .clip(RoundedCornerShape(9.dp)).background(p.rail).verticalScroll(rememberScrollState()).padding(vertical=4.dp),
+            horizontalAlignment=Alignment.CenterHorizontally){
+            Text("•",fontSize=12.sp,color=p.muted)
+            (('A'..'Z').map(Char::toString)+"#").forEach{letter->
+                Text(letter,color=if(indices.containsKey(letter))p.cobalt else p.muted.copy(alpha=.7f),
+                    fontSize=10.sp,lineHeight=12.sp,modifier=Modifier.width(18.dp).heightIn(min=12.dp)
+                        .clickable(enabled=indices.containsKey(letter)){
+                            indices[letter]?.let{index->scope.launch{
+                                // Nearby alphabet jumps glide; a very distant destination is direct
+                                // instead of forcing hundreds of rows through a long animation.
+                                if(kotlin.math.abs(index-state.firstVisibleItemIndex)<=24 && android.animation.ValueAnimator.areAnimatorsEnabled())
+                                    state.animateScrollToItem(index)
+                                else state.scrollToItem(index)
+                            }}
+                        },textAlign=androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }

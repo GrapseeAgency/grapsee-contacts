@@ -13,6 +13,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.activity.viewModels
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
@@ -172,8 +175,14 @@ private fun Book(vm: BookModel) {
     val currentId=if(currentDevice)deviceId else localId
     var detailReturn by rememberSaveable { mutableStateOf("list") }
     var editReturn by rememberSaveable { mutableStateOf("list") }
-    var query by remember { mutableStateOf("") }
-    var stars by rememberSaveable { mutableStateOf(false) }
+    val device=vm.device
+    // These are in-memory navigation viewports, not Bundle-persisted contact data.
+    // An authorized device session change drops its scroll/filter/search context immediately.
+    val viewportSession=if(device.enabled)device.sessionGeneration else 0
+    var homeViewport by remember(device.enabled,viewportSession){mutableStateOf(HomeViewportState())}
+    var searchViewport by remember(device.enabled,viewportSession){mutableStateOf(SearchViewportState())}
+    var favoritesViewport by remember(device.enabled,viewportSession){mutableStateOf(FavoritesViewportState())}
+    var groupsViewport by remember(device.enabled,viewportSession){mutableStateOf(GroupsViewportState())}
     var deletion by remember { mutableStateOf(false) }
     var pageTrail by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var toolSubpage by remember(screen){mutableStateOf(false)}
@@ -182,13 +191,16 @@ private fun Book(vm: BookModel) {
     val metadata=rememberPeopleMetadata()
     val p=homeColors()
     val ctx=LocalContext.current
-    val device=vm.device
     val sharing=rememberContactSharing({device.enabled&&device.hasPermission()},{device.foreground}) { vm.notice=it }
-    val voice=rememberOnDeviceVoice({query=it},active=screen=="search") { vm.notice=it }
+    val voice=rememberOnDeviceVoice({searchViewport.query=it},active=screen=="search") { vm.notice=it }
     val recoveryGrant=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
         if(granted){device.connect();screen="list"} else vm.notice="Device contacts permission is off. No private records were changed."
     }
-    val entries=if(device.enabled)device.directory.people.map{Entry(it.contact,it)}else if(vm.readable)vm.rows.map{Entry(it,localGroups=metadata.localGroups(it.id))}else emptyList()
+    val entries=remember(device.enabled,device.directory.people,vm.readable,vm.rows,metadata.labels){
+        if(device.enabled)device.directory.people.map{Entry(it.contact,it)}
+        else if(vm.readable)vm.rows.map{Entry(it,localGroups=metadata.localGroups(it.id))}
+        else emptyList()
+    }
     val sourceGrant=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
         if(granted && screen=="sources")device.connect()
         else if(!granted)vm.notice="Device contact access was not granted. Your private contacts are unchanged."
@@ -199,8 +211,6 @@ private fun Book(vm: BookModel) {
     var previouslyDevice by remember { mutableStateOf(device.enabled) }
     LaunchedEffect(device.sessionGeneration,device.enabled) {
         if(device.enabled||previouslyDevice){
-            query=""
-            stars=false
             numberAction=null
             metadata.clearDeviceSession()
             managementPageStates.values.forEach{it.clearReview()}
@@ -233,21 +243,32 @@ private fun Book(vm: BookModel) {
     }
     fun switchPage(page:String) {
         screen=page
-        if(page!="search")query=""
-        if(page=="list")stars=false
         if(page!="detail"&&page!="edit")setSelection(null)
         numberAction=null
     }
     fun go(page:String) {
         val target=if(page=="settings")"account"else page
         if(target==screen)return
+        when(target){
+            "search"->searchViewport=SearchViewportState(homeViewport.query,initialAutofocus=true)
+            "favorites"->favoritesViewport=FavoritesViewportState()
+            "groups"->groupsViewport=GroupsViewportState()
+        }
         // A detail selection is not retained in a settings navigation trail.
         pageTrail=ArrayList((pageTrail+if(screen=="detail")detailReturn else screen).takeLast(12))
         switchPage(target)
     }
     fun topLevel(page:String){
         if(page=="settings"||page=="account"||page=="manage")go(page)
-        else{pageTrail=arrayListOf();switchPage(page)}
+        else{
+            pageTrail=arrayListOf()
+            when(page){
+                "list"->homeViewport=HomeViewportState()
+                "favorites"->favoritesViewport=FavoritesViewportState()
+                "groups"->groupsViewport=GroupsViewportState()
+            }
+            switchPage(page)
+        }
     }
     fun backPage(){
         val previous=pageTrail.lastOrNull()?:"list"
@@ -293,6 +314,19 @@ private fun Book(vm: BookModel) {
     }
     val needsPrivate=screen=="edit"||screen in setOf("duplicates","import","trash")||(screen=="detail"&&!currentDevice)
     val independentPage=screen in accountRoutes
+    // Only the newly mounted route settles in. The outgoing route (including any
+    // provider record) is removed immediately, never retained by a crossfade.
+    // Native animator settings and touch-exploration accessibility govern movement.
+    var hasPresented by remember{mutableStateOf(false)}
+    val arrival=remember(screen){
+        val permitted=android.animation.ValueAnimator.areAnimatorsEnabled() &&
+            ctx.getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isTouchExplorationEnabled!=true
+        Animatable(if(hasPresented&&permitted).90f else 1f)
+    }
+    SideEffect{hasPresented=true}
+    LaunchedEffect(arrival){if(arrival.value<1f)arrival.animateTo(1f,tween(150))}
+    Box(Modifier.fillMaxSize().background(p.canvas)){
+      Box(Modifier.fillMaxSize().graphicsLayer{alpha=arrival.value}){
     if(!vm.readable && (!device.enabled||needsPrivate) && !independentPage) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp)) {
             Text("Grapsee Contacts",style=MaterialTheme.typography.headlineSmall)
@@ -309,7 +343,7 @@ private fun Book(vm: BookModel) {
             }
         }
     } else if(screen=="list") {
-        ContactsHome(vm,query,{query=it},stars,{stars=it},
+        ContactsHome(vm,entries,homeViewport,
             addLocal={if(vm.readable){setSelection(null);editReturn="list";detailReturn="list";screen="edit"}else vm.notice="The private address book could not be opened."},
             openEntry=::open,metadata=metadata,navigate=::go)
     } else if(screen=="edit") {
@@ -329,9 +363,9 @@ private fun Book(vm: BookModel) {
     } else Column(Modifier.fillMaxSize().background(p.canvas).safeDrawingPadding().imePadding()) {
         Box(Modifier.weight(1f)) {
             when(screen) {
-                "search"->PeopleSearchPage(entries,p,query,{query=it},::backPage,::open,::communicate,voice,metadata,isDevice=device.enabled,onSubpageChanged={toolSubpage=it})
-                "favorites"->PeopleFavoritesPage(entries,p,device.enabled,::backPage,::open,::communicate,::add,::favorite,metadata,card,onSubpageChanged={toolSubpage=it})
-                "groups"->PeopleGroupsPage(entries,p,device.enabled,::backPage,::open,::communicate,{go("favorites")},metadata,onSubpageChanged={toolSubpage=it})
+                "search"->PeopleSearchPage(entries,p,searchViewport,::backPage,::open,::communicate,voice,metadata,isDevice=device.enabled,onSubpageChanged={toolSubpage=it})
+                "favorites"->PeopleFavoritesPage(entries,p,device.enabled,favoritesViewport,::backPage,::open,::communicate,::add,::favorite,metadata,card,onSubpageChanged={toolSubpage=it})
+                "groups"->PeopleGroupsPage(entries,p,device.enabled,groupsViewport,::backPage,::open,::communicate,{go("favorites")},metadata,onSubpageChanged={toolSubpage=it})
                 "duplicates","import","trash" -> ContactsManagement(vm,screen,::backPage,::go,{ c -> edit(Entry(c,localGroups=metadata.localGroups(c.id))) },metadata,onSubpageChanged={toolSubpage=it},pageState=managementPageStates[screen])
                 in accountRoutes -> ContactsAccountPage(screen,vm,entries,card,metadata,::go,::backPage,
                     connectDevice={if(device.hasPermission())device.connect()else sourceGrant.launch(android.Manifest.permission.READ_CONTACTS)},
@@ -379,6 +413,8 @@ private fun Book(vm: BookModel) {
             }
         }
         if(screen !in accountRoutes&&!toolSubpage)SharedContactsNav(screen,p,::topLevel)
+    }
+      }
     }
     if(deletion&&selected!=null&&selected.system==null) {
         TactileSheet("Delete ${selected.person.name}?",p,{deletion=false}){

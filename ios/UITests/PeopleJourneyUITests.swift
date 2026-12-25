@@ -91,6 +91,49 @@ final class PeopleJourneyUITests: XCTestCase {
   }
 
 
+  func testSearchFilterReturnPreservesQueryWithoutForcingKeyboard() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    let name = "Softness " + String(UUID().uuidString.prefix(6))
+    app.launch()
+    let add = app.buttons["add-person"]
+    XCTAssertTrue(add.waitForExistence(timeout: 5))
+    add.tap()
+    let nameField = app.textFields["contact-name"]
+    XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+    nameField.tap(); nameField.typeText(name)
+    app.buttons["save-person"].tap()
+    let detailBack = app.buttons["Back"]
+    XCTAssertTrue(detailBack.waitForExistence(timeout: 5))
+    detailBack.tap()
+    let search = app.textFields["contact-search"]
+    XCTAssertTrue(search.waitForExistence(timeout: 5))
+    search.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    search.typeText(name)
+    let filters = app.buttons["Filter and sort"]
+    XCTAssertTrue(filters.waitForExistence(timeout: 5))
+    filters.tap()
+    let settingsTitle = app.staticTexts["contacts-settings-title"]
+    XCTAssertTrue(settingsTitle.waitForExistence(timeout: 5))
+    XCTAssertEqual(settingsTitle.label, "Search Filters")
+    app.buttons["contacts-settings-back"].tap()
+    XCTAssertTrue(search.waitForExistence(timeout: 5))
+    XCTAssertEqual(search.value as? String, name)
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(NSPredicate(format: "exists == false").evaluate(with: keyboard))
+    let result = app.buttons["person-" + name]
+    XCTAssertTrue(result.waitForExistence(timeout: 5))
+    result.tap()
+    let delete = app.buttons["delete-person"]
+    for _ in 0..<5 where !delete.isHittable { app.swipeUp() }
+    XCTAssertTrue(delete.isHittable)
+    delete.tap()
+    app.buttons["contacts-confirm-delete"].tap()
+    XCTAssertTrue(search.waitForExistence(timeout: 5))
+    XCTAssertFalse(result.exists)
+  }
+
   func testLocalSecondaryEditorAndTrashEntryPoint() {
     continueAfterFailure = false
     let app = XCUIApplication()

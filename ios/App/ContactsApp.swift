@@ -177,7 +177,11 @@ private struct DevicePerson: Identifiable {
     status = "Device contacts not connected"
   }
 
-  func activate() { foreground = true; refresh() }
+  func activate() {
+    guard !foreground else { return }
+    foreground = true
+    refresh()
+  }
   func suspend() { foreground = false; generation += 1; people = []; connected = false }
 
   func refresh() {
@@ -288,6 +292,20 @@ private struct HomePalette {
   var subtle: Color { dark ? Color(red: 0.69, green: 0.72, blue: 0.78) : Color(red: 0.35, green: 0.36, blue: 0.38) }
   var blue: Color { dark ? Color(red: 0.53, green: 0.70, blue: 1) : Color(red: 0.1294, green: 0.3647, blue: 0.8353) }
   var selected: Color { dark ? Color(red: 0.16, green: 0.23, blue: 0.36) : Color(red: 0.85, green: 0.89, blue: 0.96) }
+}
+
+private struct ContactPressStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.isEnabled) private var enabled
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .opacity(enabled && configuration.isPressed ? 0.78 : 1)
+      // Press feedback is immediate. Only release is eased; no transforms,
+      // layout shifts, haptics, or content transitions.
+      .animation(reduceMotion || configuration.isPressed ? nil : .easeOut(duration: 0.13),
+                 value: configuration.isPressed)
+  }
 }
 
 private struct ContactGlyph: View {
@@ -441,7 +459,7 @@ private struct TactileAction: View {
         .foregroundStyle(destructive ? Color.red : (primary ? Color.white : palette.ink))
         .background(primary ? Color(red: 0.13, green: 0.34, blue: 0.76) : palette.card, in: RoundedRectangle(cornerRadius: 11))
         .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(primary ? Color.clear : palette.line, lineWidth: 0.7).allowsHitTesting(false) }
-    }.buttonStyle(.plain)
+    }.buttonStyle(ContactPressStyle())
   }
 }
 
@@ -461,6 +479,40 @@ private enum DirectoryPage: String {
   }
 }
 private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phone", email = "Email", company = "Company", notes = "Notes", favorites = "Favorites" }
+private enum DirectoryFocus: Hashable { case home, search, favorites }
+
+private struct ScrollMarker: Equatable {
+  let id: String
+  let top: CGFloat
+  let bottom: CGFloat
+}
+private struct ScrollMarkerKey: PreferenceKey {
+  static var defaultValue: [ScrollMarker] { [] }
+  static func reduce(value: inout [ScrollMarker], nextValue: () -> [ScrollMarker]) {
+    value.append(contentsOf: nextValue())
+  }
+}
+private final class DirectoryInteractionMemory: ObservableObject {
+  private var positions: [DirectoryPage: String] = [:]
+  private var pending: DirectoryPage?
+  func clear() { positions = [:]; pending = nil }
+  func remember(_ id: String, on page: DirectoryPage) { positions[page] = id }
+  func requestReturn(to page: DirectoryPage) {
+    if positions[page] != nil { pending = page }
+  }
+  func record(_ markers: [ScrollMarker], height: CGFloat, page: DirectoryPage) {
+    guard pending != page else { return }
+    let visible = markers.filter { $0.bottom > 0 && $0.top < height }
+    if let first = visible.min(by: { $0.top < $1.top }) { positions[page] = first.id }
+    else { positions.removeValue(forKey: page) }
+  }
+  func take(for page: DirectoryPage) -> String? {
+    guard pending == page else { return nil }
+    pending = nil
+    return positions[page]
+  }
+}
+
 @MainActor struct PeopleView: View {
   @EnvironmentObject var book: AddressBook
   @Environment(\.colorScheme) private var scheme
@@ -468,6 +520,8 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.openURL) private var openURL
   @StateObject private var device = DeviceBook()
+  @StateObject private var interactionMemory = DirectoryInteractionMemory()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var query = ""
   @State private var page: DirectoryPage = .home
   @State private var pageTrail: [DirectoryPage] = []
@@ -507,7 +561,8 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @State private var pendingImport: [Person] = []
   @State private var confirmImport = false
   @AppStorage("contacts.pinned") private var pinStorage = ""
-  @FocusState private var searchFocused: Bool
+  @FocusState private var searchFocus: DirectoryFocus?
+  @State private var requestSearchFocus = false
   @State private var filter: HomeFilter = .all
   @State private var draft: DraftRoute?
   @State private var path: [UUID] = []
@@ -535,11 +590,18 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       }
     }
   }
+  private func localMatches(_ person: Person, query: String) -> Bool {
+    var fields = [person.name, person.organization]
+    fields.append(contentsOf: person.additionalProfileFields)
+    fields.append(contentsOf: person.addresses)
+    fields.append(contentsOf: person.numbers)
+    fields.append(contentsOf: person.labels ?? [])
+    return Directory.matches(fields, phoneNumbers: person.numbers, query: query)
+  }
   private var visible: [HomeContact] {
-    let localMatches = Set(Directory.visible(book.people, query).map(\.id))
     let q = query.cleaned.folded
     return filtered(filter).filter { row in
-      if let person = row.local { return localMatches.contains(person.id) }
+      if let person = row.local { return localMatches(person, query: q) }
       let fields = [row.name, row.organization] + (row.device?.numbers ?? []) + (row.device?.emails ?? [])
       return Directory.matches(fields + row.labels, phoneNumbers: row.device?.numbers ?? [], query: q)
     }.sorted { lhs, rhs in
@@ -600,14 +662,22 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     .onChange(of: book.people) { _ in cleanMetadata() }
     .onChange(of: book.trash) { _ in checkedTrash = checkedTrash.intersection(book.trash.map(\.id)) }
     .onChange(of: scenePhase) { value in
-      closeDeviceDetails()
       if value == .active { device.activate(); book.pruneExpired() }
-      else { device.suspend(); recentSearches = []; query = ""; searchFocused = false }
+      else {
+        withoutMotion {
+          clearDirectoryInteraction()
+          closeDeviceDetails()
+          device.suspend()
+        }
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange)) { _ in
-      guard scenePhase == .active else { return }
-      closeDeviceDetails()
-      device.refresh()
+      guard scenePhase == .active, device.hasOptIn || device.connected else { return }
+      withoutMotion {
+        clearDirectoryInteraction()
+        closeDeviceDetails()
+        device.refresh()
+      }
     }
     .fileImporter(isPresented: $importer, allowedContentTypes: [.vCard, .json]) { result in
       do {
@@ -725,7 +795,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       Button { openPage(.account) } label: {
         if let myCard { avatar(HomeContact(local: myCard, device: nil), size: 30) }
         else { Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(palette.subtle) }
-      }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
+      }.buttonStyle(ContactPressStyle()).frame(minWidth: 44, minHeight: 44).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
       VStack(alignment: .leading, spacing: 1) {
         Text("Contacts").font(.title3.weight(.semibold))
         Text("\(all.count) \(all.count == 1 ? "contact" : "contacts")").font(.subheadline).foregroundStyle(palette.subtle)
@@ -743,7 +813,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       Button { openPage(.account) } label: {
         if let myCard { avatar(HomeContact(local: myCard, device: nil), size: 30) }
         else { Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(palette.subtle) }
-      }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
+      }.buttonStyle(ContactPressStyle()).frame(minWidth: 44, minHeight: 44).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
       Spacer()
       iconButton("plus", "Add person") { draft = DraftRoute(person: Person(), isNew: true) }
         .accessibilityIdentifier("add-person").disabled(book.unreadable)
@@ -762,13 +832,18 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
 
   private var directory: some View {
     let rows = visible
-    let keys = Array(Set(rows.map(section))).sorted { descending ? $0 > $1 : $0 < $1 }
+    let grouped = Dictionary(grouping: rows, by: section)
+    let keys = grouped.keys.sorted { descending ? $0 > $1 : $0 < $1 }
     let suffixes = Directory.listPhoneSuffixes(rows.compactMap(\.local))
-    return ScrollViewReader { proxy in
+    let collisions = localNameCollisions
+    let space = "contacts-home-scroll"
+    return GeometryReader { viewport in
+      ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
           if textSize.isAccessibilitySize { accessibleDirectoryTitle }
           searchBar.padding(.horizontal, 15).padding(.bottom, 14)
+            .id("directory-start").background(marker("directory-start", space: space))
           chipStrip.padding(.bottom, 15)
           if filter == .all && query.isEmpty {
             profileCard.padding(.horizontal, 15)
@@ -791,22 +866,33 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
                 .padding(.horizontal, 15).padding(.vertical, 4)
                 .background(palette.card.opacity(0.5)).overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.6) }
                 .id("section-" + key)
-              ForEach(rows.filter { section($0) == key }) { row in contactRow(row, suffixes: suffixes) }
+              ForEach(grouped[key] ?? []) { row in
+                contactRow(row, suffixes: suffixes, collisions: collisions)
+                  .id(row.id).background(marker(row.id, space: space))
+              }
             }
           }
         }.padding(.bottom, 10)
       }
+      .coordinateSpace(name: space)
+      .onPreferenceChange(ScrollMarkerKey.self) { marks in
+        if page == .home && scenePhase == .active { recordMarkers(marks, rows: rows, height: viewport.size.height, page: .home) }
+      }
+      .onAppear { restoreScroll(.home, rows: rows, proxy: proxy) }
       .scrollDismissesKeyboard(.interactively)
       .overlay(alignment: .trailing) {
         if !keys.isEmpty && !textSize.isAccessibilitySize {
           VStack(spacing: 0) {
             ForEach(Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ#"), id: \.self) { letter in
               Button {
-                if keys.contains(String(letter)) { proxy.scrollTo("section-" + String(letter), anchor: .top) }
+                if keys.contains(String(letter)) {
+                  if reduceMotion { withoutMotion { proxy.scrollTo("section-" + String(letter), anchor: .top) } }
+                  else { withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("section-" + String(letter), anchor: .top) } }
+                }
               } label: {
                 Text(String(letter)).font(.system(size: 8)).foregroundStyle(keys.contains(String(letter)) ? palette.blue : palette.subtle)
                   .frame(width: 15, height: 12)
-              }.buttonStyle(.plain).disabled(!keys.contains(String(letter)))
+              }.buttonStyle(ContactPressStyle()).disabled(!keys.contains(String(letter)))
             }
           }.padding(.vertical, 4).background(palette.card, in: Capsule())
             .padding(.trailing, 2)
@@ -814,21 +900,29 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       }
     }
   }
+  }
 
   private var searchBar: some View {
-    HStack(spacing: 8) {
+    let field: DirectoryFocus = page == .home ? .home : (page == .favorites ? .favorites : .search)
+    return HStack(spacing: 8) {
       ContactGlyph(name: "magnifyingglass", size: 19, color: palette.subtle)
-      TextField("Search \(all.count) contacts…", text: $query).focused($searchFocused)
-        .onChange(of: searchFocused) { active in if active && page == .home { page = .search } }
-        .onSubmit { rememberSearch() }
+      TextField("Search \(all.count) contacts…", text: $query).focused($searchFocus, equals: field)
+        .onChange(of: searchFocus) { active in
+          if active == .home && page == .home {
+            requestSearchFocus = true
+            searchFocus = nil
+            page = .search
+          }
+        }
+        .submitLabel(.search)
+        .onSubmit { rememberSearch(); searchFocus = nil }
         .font(.body).accessibilityIdentifier("contact-search")
       if !query.isEmpty {
         Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(palette.subtle) }
-          .buttonStyle(.plain).accessibilityLabel("Clear search")
+          .buttonStyle(ContactPressStyle()).accessibilityLabel("Clear search")
       }
-      iconButton("mic", "Keyboard dictation") {
-        searchFocused = true
-        book.message = "Use the microphone on your iPhone keyboard to dictate your search, if available."
+      iconButton("mic", "Keyboard dictation using the iPhone keyboard microphone") {
+        searchFocus = field
       }
       iconButton("slider.horizontal.3", "Filter and sort") { openPage(.filters) }
     }.padding(.leading, 12).padding(.trailing, 3)
@@ -837,29 +931,43 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       .shadow(color: .black.opacity(0.04), radius: 2, y: 1)
   }
 
+  private var chipCounts: [HomeFilter: Int] {
+    var counts: [HomeFilter: Int] = [:]
+    for row in sourced {
+      counts[.all, default: 0] += 1
+      if row.favorite { counts[.favorites, default: 0] += 1 }
+      if row.labels.isEmpty && (row.local != nil || row.device?.labelsKnown == true) { counts[.unlabeled, default: 0] += 1 }
+      for label in Set(row.labels) {
+        let key: HomeFilter = row.local != nil ? .group(label) : .deviceGroup(label)
+        counts[key, default: 0] += 1
+      }
+    }
+    return counts
+  }
   private var chipStrip: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
+    let counts = chipCounts
+    return ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 7) {
-        chip("All", .all)
-        chip("Favorites", .favorites)
-        ForEach(groups, id: \.self) { label in chip(label, .group(label)) }
-        ForEach(deviceGroups, id: \.self) { label in chip(label + " · Device", .deviceGroup(label)) }
-        chip("Unlabeled", .unlabeled)
+        chip("All", .all, count: counts[.all, default: 0])
+        chip("Favorites", .favorites, count: counts[.favorites, default: 0])
+        ForEach(groups, id: \.self) { label in chip(label, .group(label), count: counts[.group(label), default: 0]) }
+        ForEach(deviceGroups, id: \.self) { label in chip(label + " · Device", .deviceGroup(label), count: counts[.deviceGroup(label), default: 0]) }
+        chip("Unlabeled", .unlabeled, count: counts[.unlabeled, default: 0])
         Button { openPage(.filters) } label: { Label(source.rawValue, systemImage: "line.3.horizontal.decrease").font(.caption).padding(8).frame(minHeight: 44).background(palette.card, in: Capsule()) }
-          .buttonStyle(.plain).accessibilityLabel("Contact sources and filters")
+          .buttonStyle(ContactPressStyle()).accessibilityLabel("Contact sources and filters")
       }.padding(.horizontal, 15)
     }
   }
-  private func chip(_ title: String, _ value: HomeFilter) -> some View {
+  private func chip(_ title: String, _ value: HomeFilter, count: Int) -> some View {
     Button { filter = value } label: {
       VStack(spacing: 0) {
         Text(title).font(.subheadline.weight(.semibold))
-        Text("(\(filtered(value).count))").font(.caption).foregroundStyle(filter == value ? palette.blue : palette.subtle)
+        Text("(\(count))").font(.caption).foregroundStyle(filter == value ? palette.blue : palette.subtle)
       }.padding(.horizontal, 12).padding(.vertical, 5)
         .foregroundStyle(filter == value ? palette.blue : palette.ink)
         .background(filter == value ? palette.selected : palette.background, in: Capsule())
         .overlay { Capsule().stroke(filter == value ? Color.clear : palette.line, lineWidth: 0.7) }
-    }.buttonStyle(.plain).accessibilityAddTraits(filter == value ? .isSelected : [])
+    }.buttonStyle(ContactPressStyle()).accessibilityAddTraits(filter == value ? .isSelected : [])
   }
   private var profileCard: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -891,7 +999,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           .background(palette.card, in: RoundedRectangle(cornerRadius: 11))
           .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
           .shadow(color: .black.opacity(0.05), radius: 2, y: 1)
-      }.buttonStyle(.plain)
+      }.buttonStyle(ContactPressStyle())
     }
   }
   private var favoriteStrip: some View {
@@ -919,7 +1027,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         Text(row.name).font(.caption).lineLimit(compact ? 2 : 4).multilineTextAlignment(.center)
         if let number { Text("Speed Dial \(number)").font(.caption2).foregroundStyle(palette.subtle).multilineTextAlignment(.center) }
       }.frame(width: compact ? 48 : 76).frame(minHeight: 44, alignment: .top)
-    }.buttonStyle(.plain).accessibilityLabel((number == nil ? "Favorite " : "Speed Dial \(number ?? 0), ") + row.name)
+    }.buttonStyle(ContactPressStyle()).accessibilityLabel((number == nil ? "Favorite " : "Speed Dial \(number ?? 0), ") + row.name)
       .simultaneousGesture(LongPressGesture().onEnded { _ in if number != nil && row.local != nil { pinChoiceID = row.id } })
   }
 
@@ -953,7 +1061,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     Button(action: action) {
       ContactGlyph(name: system, size: 19, color: palette.ink).frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityLabel(label)
+    }.buttonStyle(ContactPressStyle()).accessibilityLabel(label)
   }
   private func avatar(_ row: HomeContact, size: CGFloat) -> some View {
     ZStack {
@@ -976,9 +1084,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   }
   private var favoriteGold: Color { Color(red: 0.78, green: 0.52, blue: 0.13) }
   private func select(_ row: HomeContact) {
+    guard pinChoiceID == nil else { return }
     if page == .search { rememberSearch() }
+    searchFocus = nil
+    requestSearchFocus = false
     if let person = row.local { path.append(person.id) }
     else if let contact = row.device, device.permits(contact.id) {
+      interactionMemory.remember(row.id, on: page)
       deviceSelection = contact
       openPage(.deviceDetail)
     }
@@ -987,9 +1099,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     guard let url = URL(string: scheme + ":" + number) else { return }
     openURL(url) { accepted in if !accepted { book.message = "No app accepted this action." } }
   }
-  private func contactRow(_ row: HomeContact, suffixes: [UUID: String]) -> some View {
+  private var localNameCollisions: Set<UUID> {
+    let buckets = Dictionary(grouping: book.people, by: \.name)
+    return Set(buckets.values.filter { $0.count > 1 }.flatMap { $0.map(\.id) })
+  }
+  private func contactRow(_ row: HomeContact, suffixes: [UUID: String], collisions: Set<UUID>) -> some View {
     let suffix = row.local.flatMap { suffixes[$0.id] }
-    let collision = row.local.map { contact in book.people.filter { $0.name == contact.name }.count > 1 } ?? false
+    let collision = row.local.map { collisions.contains($0.id) } ?? false
     let detailContext = [row.phone, row.organization, row.labels.joined(separator: " · ")].filter { !$0.isEmpty }.joined(separator: " · ")
     let caption = collision ? (row.local.map(Directory.listCaption) ?? "") : (detailContext.isEmpty ? (row.local.map(Directory.listCaption) ?? "") : detailContext)
     let spokenSuffix = suffix.map { "Phone ends in " + $0.map { String($0) }.joined(separator: " ") }
@@ -1049,8 +1165,11 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           }
         }
       }.padding(.vertical, 7).contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.buttonStyle(ContactPressStyle())
       .accessibilityLabel(spoken).accessibilityValue(row.id).accessibilityIdentifier("person-" + row.name)
+      .simultaneousGesture(LongPressGesture().onEnded { _ in
+        if page == .favorites && row.local != nil { pinChoiceID = row.id }
+      })
   }
 
   private func contactName(_ row: HomeContact) -> Text {
@@ -1138,21 +1257,24 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           Text(title).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
         }.frame(maxWidth: .infinity, minHeight: 44)
       }
-    }.buttonStyle(.plain).foregroundStyle(selected ? palette.blue : palette.subtle)
+    }.buttonStyle(ContactPressStyle()).foregroundStyle(selected ? palette.blue : palette.subtle)
       .accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   private func applyDefaultSource() { source = defaultSource == "local" ? .local : .all }
   private func navigate(_ target: DirectoryPage) {
+    interactionMemory.clear()
     path = []; pageTrail = []; page = target; filter = .all; query = ""; scope = .all
     if target == .home { applyDefaultSource() }
     else if target == .groups { source = .all }
-    searchFocused = false
+    searchFocus = nil
+    requestSearchFocus = false
   }
   private func openPage(_ target: DirectoryPage) {
     if page == target { return }
     path = []
-    searchFocused = false
+    searchFocus = nil
+    requestSearchFocus = false
     managementQuery = ""
     pageTrail.append(page)
     page = target
@@ -1160,12 +1282,49 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private func returnPage() {
     path = []
     managementQuery = ""
-    if let previous = pageTrail.popLast() { page = previous }
-    else { navigate(.home) }
+    if let previous = pageTrail.popLast() {
+      interactionMemory.requestReturn(to: previous)
+      page = previous
+    } else { navigate(.home) }
   }
   private func closeDeviceDetails() {
     deviceSelection = nil
     if page == .deviceDetail { returnPage() }
+  }
+  private func withoutMotion(_ changes: () -> Void) {
+    var transaction = Transaction(animation: nil)
+    transaction.disablesAnimations = true
+    withTransaction(transaction, changes)
+  }
+  private func clearDirectoryInteraction() {
+    interactionMemory.clear()
+    recentSearches = []; query = ""; managementQuery = ""; groupQuery = ""
+    groupSearchVisible = false; searchFocus = nil; requestSearchFocus = false
+    if case .deviceGroup = filter { filter = .all }
+    pinChoiceID = nil
+  }
+  private func marker(_ id: String, space: String) -> some View {
+    GeometryReader { geometry in
+      let frame = geometry.frame(in: .named(space))
+      Color.clear.preference(key: ScrollMarkerKey.self, value: [ScrollMarker(id: id, top: frame.minY, bottom: frame.maxY)])
+    }.allowsHitTesting(false).accessibilityHidden(true)
+  }
+  private func recordMarkers(_ markers: [ScrollMarker], rows: [HomeContact], height: CGFloat, page: DirectoryPage) {
+    // Preference updates can arrive after a snapshot has been revoked. Only
+    // record locally available or currently permitted identities.
+    let markerIDs = Set(markers.map(\.id))
+    let validIDs = Set(rows.lazy.filter { row in
+      markerIDs.contains(row.id) && (row.local != nil || row.device.map { device.permits($0.id) } == true)
+    }.map(\.id))
+    interactionMemory.record(markers.filter { $0.id == "directory-start" || validIDs.contains($0.id) },
+                             height: height, page: page)
+  }
+  private func restoreScroll(_ page: DirectoryPage, rows: [HomeContact], proxy: ScrollViewProxy) {
+    guard let remembered = interactionMemory.take(for: page) else { return }
+    let allowed = remembered == "directory-start" || rows.contains { row in
+      row.id == remembered && (row.local != nil || row.device.map { device.permits($0.id) } == true)
+    }
+    withoutMotion { proxy.scrollTo(allowed ? remembered : "directory-start", anchor: .top) }
   }
   private func cleanMetadata() {
     let active = Set(book.people.map { $0.id.uuidString })
@@ -1202,6 +1361,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
       .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
   }
+  private func lazySheetCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    LazyVStack(alignment: .leading, spacing: 0, content: content)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+      .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.8).allowsHitTesting(false) }
+      .shadow(color: .black.opacity(0.035), radius: 2, y: 1)
+  }
   private func lineRow(_ icon: String, _ title: String, _ subtitle: String, action: (() -> Void)? = nil) -> some View {
     Button { action?() } label: {
       HStack(spacing: 12) {
@@ -1213,7 +1379,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         Spacer(minLength: 4)
         if action != nil { Image(systemName: "chevron.right").foregroundStyle(palette.subtle) }
       }.padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 46).contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(action == nil)
+    }.buttonStyle(ContactPressStyle()).disabled(action == nil)
       .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 48) }
   }
   private func pill(_ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
@@ -1222,7 +1388,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         .background(selected ? palette.selected : palette.card, in: Capsule())
         .overlay { Capsule().stroke(selected ? Color.clear : palette.line, lineWidth: 0.8) }
         .foregroundStyle(selected ? palette.blue : palette.ink)
-    }.buttonStyle(.plain)
+    }.buttonStyle(ContactPressStyle())
   }
   private var scopedRows: [HomeContact] {
     let queryKey = query.cleaned.folded
@@ -1264,7 +1430,12 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   }
 
   private var searchPage: some View {
-    VStack(spacing: 8) {
+    let rows = scopedRows
+    let suffixes = Directory.listPhoneSuffixes(rows.compactMap(\.local))
+    let collisions = localNameCollisions
+    let matched = rows.filter { !$0.labels.isEmpty }
+    let space = "contacts-search-scroll"
+    return VStack(spacing: 8) {
       HStack(spacing: 4) {
         iconButton("chevron.left", "Back") { rememberSearch(); navigate(.home) }
         searchBar
@@ -1274,49 +1445,77 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           pill(value.rawValue, selected: value == scope) { scope = value }
         }}.padding(.horizontal, 15)
       }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          sectionTitle("RECENT SEARCHES")
+      GeometryReader { viewport in
+        ScrollViewReader { proxy in
+        ScrollView {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          sectionTitle("RECENT SEARCHES").id("directory-start").background(marker("directory-start", space: space))
           if recentSearches.isEmpty { Text("No recent searches").foregroundStyle(palette.subtle).font(.subheadline) }
           ScrollView(.horizontal, showsIndicators: false) {
             HStack { ForEach(recentSearches, id: \.self) { value in
               HStack(spacing: 5) {
-                Button(value) { query = value }.buttonStyle(.plain)
+                Button(value) { query = value }.buttonStyle(ContactPressStyle())
                 Button { recentSearches.removeAll { $0 == value } } label: {
                   Image(systemName: "xmark").font(.caption)
-                }.buttonStyle(.plain).accessibilityLabel("Remove search " + value)
+                }.buttonStyle(ContactPressStyle()).accessibilityLabel("Remove search " + value)
               }.padding(8).overlay { Capsule().stroke(palette.line) }
             }}
           }
-          sectionTitle("MATCHING CONTACTS (\(scopedRows.count))")
-          sheetCard {
-            if scopedRows.isEmpty { Text("No matching contacts").padding(15) }
-            ForEach(scopedRows) { row in contactRow(row, suffixes: Directory.listPhoneSuffixes(scopedRows.compactMap(\.local))) }
+          sectionTitle("MATCHING CONTACTS (\(rows.count))")
+          lazySheetCard {
+            if rows.isEmpty { Text("No matching contacts").padding(15) }
+            ForEach(rows) { row in
+              contactRow(row, suffixes: suffixes, collisions: collisions)
+                .id(row.id).background(marker(row.id, space: space))
+            }
           }
           sectionTitle("SEARCH RESULTS FROM LABELS")
-          sheetCard {
-            let matched = scopedRows.filter { !$0.labels.isEmpty }
+          lazySheetCard {
             if matched.isEmpty { Text("No matching labels").padding(15).foregroundStyle(palette.subtle) }
             ForEach(matched) { row in lineRow("tag", row.labels.joined(separator: " · ") + " > " + row.name, "Contact") { select(row) } }
           }
         }.padding(15)
-      }.scrollDismissesKeyboard(.interactively)
-    }.onAppear { searchFocused = true }
+        }.coordinateSpace(name: space)
+          .onPreferenceChange(ScrollMarkerKey.self) { marks in
+            if page == .search && scenePhase == .active { recordMarkers(marks, rows: rows, height: viewport.size.height, page: .search) }
+          }
+          .onAppear { restoreScroll(.search, rows: rows, proxy: proxy) }
+          .scrollDismissesKeyboard(.interactively)
+        }
+      }
+    }.onAppear {
+      if requestSearchFocus { requestSearchFocus = false; searchFocus = .search }
+    }
   }
   private var pinned: [HomeContact] {
     let keys = pinStorage.split(separator: ",").map(String.init)
-    return keys.compactMap { key in favorites.first { $0.id == key } }
+    let rows = favorites
+    return keys.compactMap { key in rows.first { $0.id == key } }
   }
   private var favoritesPage: some View {
-    VStack(spacing: 8) {
+    let rows = favorites
+    let pinnedRows = pinned
+    let pinnedIDs = Set(pinnedRows.map(\.id))
+    let list = rows.filter { row in
+      let matches = row.local.map { localMatches($0, query: query) } ?? false
+      switch filter {
+      case .favorites: return matches && pinnedIDs.contains(row.id)
+      case .group(let name): return matches && row.labels.contains(name)
+      default: return matches
+      }
+    }
+    let suffixes = Directory.listPhoneSuffixes(list.compactMap(\.local))
+    let collisions = localNameCollisions
+    let space = "contacts-favorites-scroll"
+    return VStack(spacing: 8) {
       HStack(spacing: 10) {
         if !pageTrail.isEmpty { iconButton("chevron.left", "Back", action: returnPage) }
         else {
-          Button { openPage(.account) } label: { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(palette.subtle) }.buttonStyle(.plain).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
+          Button { openPage(.account) } label: { Image(systemName: "person.crop.circle.fill").font(.largeTitle).foregroundStyle(palette.subtle) }.buttonStyle(ContactPressStyle()).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
         }
         VStack(alignment: .leading) {
           Text("Favorites").font(.title2.bold())
-          Text("\(favorites.count) starred contacts").font(.subheadline).foregroundStyle(palette.subtle)
+          Text("\(rows.count) starred contacts").font(.subheadline).foregroundStyle(palette.subtle)
         }
         Spacer()
         iconButton("plus", "Add favorite") { openPage(.favoriteManagement) }
@@ -1325,35 +1524,37 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       searchBar.padding(.horizontal, 15)
       ScrollView(.horizontal, showsIndicators: false) {
         HStack {
-          pill("All Favorites (\(favorites.count))", selected: filter == .all) { filter = .all }
-          pill("Speed Dial (\(pinned.count))", selected: filter == .favorites) { filter = .favorites }
+          pill("All Favorites (\(rows.count))", selected: filter == .all) { filter = .all }
+          pill("Speed Dial (\(pinnedRows.count))", selected: filter == .favorites) { filter = .favorites }
           ForEach(groups, id: \.self) { name in
-            pill("\(name) (\(favorites.filter { $0.labels.contains(name) }.count))", selected: filter == .group(name)) { filter = .group(name) }
+            pill("\(name) (\(rows.filter { $0.labels.contains(name) }.count))", selected: filter == .group(name)) { filter = .group(name) }
           }
         }.padding(.horizontal, 15)
       }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          sectionTitle("PINNED SPEED DIAL (\(pinned.count)) ★")
-          if pinned.isEmpty { Text("Press and hold a favorite to pin it.").font(.subheadline).foregroundStyle(palette.subtle) }
-          favoriteSlots(pinned, showOrder: true)
-          let list = favorites.filter { row in
-            let matches = row.local.map { !Directory.visible([$0], query).isEmpty } ?? false
-            switch filter {
-            case .favorites: return matches && pinned.contains(where: { $0.id == row.id })
-            case .group(let name): return matches && row.labels.contains(name)
-            default: return matches
-            }
-          }
+      GeometryReader { viewport in
+        ScrollViewReader { proxy in
+        ScrollView {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          sectionTitle("PINNED SPEED DIAL (\(pinnedRows.count)) ★").id("directory-start").background(marker("directory-start", space: space))
+          if pinnedRows.isEmpty { Text("Press and hold a favorite to pin it.").font(.subheadline).foregroundStyle(palette.subtle) }
+          favoriteSlots(pinnedRows, showOrder: true)
           sectionTitle("ALL FAVORITES (\(list.count))")
-          sheetCard {
+          lazySheetCard {
             if list.isEmpty { Text("No favorites here").padding(15) }
             ForEach(list) { row in
-              contactRow(row, suffixes: Directory.listPhoneSuffixes(list.compactMap(\.local)))
-                .simultaneousGesture(LongPressGesture().onEnded { _ in if row.local != nil { pinChoiceID = row.id } })
+              contactRow(row, suffixes: suffixes, collisions: collisions)
+                .id(row.id).background(marker(row.id, space: space))
+
             }
           }
         }.padding(15)
+        }.coordinateSpace(name: space)
+          .onPreferenceChange(ScrollMarkerKey.self) { marks in
+            if page == .favorites && scenePhase == .active { recordMarkers(marks, rows: list, height: viewport.size.height, page: .favorites) }
+          }
+          .onAppear { restoreScroll(.favorites, rows: list, proxy: proxy) }
+          .scrollDismissesKeyboard(.interactively)
+        }
       }
     }
   }
@@ -1391,7 +1592,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         .background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
         .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.7).allowsHitTesting(false) }
         .shadow(color: .black.opacity(0.035), radius: 1, y: 1)
-    }.buttonStyle(.plain)
+    }.buttonStyle(ContactPressStyle())
   }
 
   private func groupListRow(_ name: String, sourceLabel: String, count: Int, action: @escaping () -> Void) -> some View {
@@ -1406,7 +1607,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         if !textSize.isAccessibilitySize { Text("\(count)").font(.subheadline).foregroundStyle(palette.subtle).accessibilityHidden(true) }
         ContactGlyph(name: "chevron.right", size: 11, color: palette.subtle)
       }.padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.buttonStyle(ContactPressStyle())
       .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.65).padding(.leading, 44).allowsHitTesting(false) }
   }
 
@@ -1515,7 +1716,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
               Button { reviewDuplicates(first) } label: {
                 Text("Review").font(.caption.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 10)
                   .frame(minHeight: 44).background(Color(red: 0.13, green: 0.34, blue: 0.76), in: RoundedRectangle(cornerRadius: 8))
-              }.buttonStyle(.plain).accessibilityIdentifier("contacts-duplicate-review-first")
+              }.buttonStyle(ContactPressStyle()).accessibilityIdentifier("contacts-duplicate-review-first")
             }
           }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.selected.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
@@ -1540,7 +1741,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
                     }
                     Spacer(minLength: 0)
                   }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 44)
-                }.buttonStyle(.plain)
+                }.buttonStyle(ContactPressStyle())
                 Divider().background(palette.line)
               }
               HStack {
@@ -1601,7 +1802,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       } label: {
         Text("Merge reviewed records").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
           .foregroundStyle(.white).background(Color(red: 0.13, green: 0.34, blue: 0.76), in: RoundedRectangle(cornerRadius: 9))
-      }.buttonStyle(.plain).disabled(!canCombine).opacity(canCombine ? 1 : 0.5)
+      }.buttonStyle(ContactPressStyle()).disabled(!canCombine).opacity(canCombine ? 1 : 0.5)
         .accessibilityIdentifier("contacts-comparison-merge")
     }
   }
@@ -1630,7 +1831,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       } label: {
         Text("Restore").font(.caption.weight(.semibold)).foregroundStyle(palette.blue).padding(8).frame(minHeight: 44)
           .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.blue, lineWidth: 0.8) }
-      }.buttonStyle(.plain)
+      }.buttonStyle(ContactPressStyle())
       iconButton("trash", "Remove backup") { backupToDelete = snapshot.id; confirmBackupDelete = true }
     }.padding(.horizontal, 10).padding(.vertical, 5)
   }
@@ -1823,7 +2024,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
                                         id: String, action: (() -> Void)? = nil) -> some View {
     if let action {
       Button(action: action) { settingsRowLabel(title, detail, icon: icon, value: value, actionable: true) }
-        .buttonStyle(.plain).accessibilityIdentifier(id)
+        .buttonStyle(ContactPressStyle()).accessibilityIdentifier(id)
     } else {
       settingsRowLabel(title, detail, icon: icon, value: value, actionable: false)
         .accessibilityElement(children: .combine).accessibilityIdentifier(id)
@@ -1861,12 +2062,12 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           Text("Local profile · No sign-in required").font(.caption)
         }.padding(.vertical, 7).padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 47)
           .foregroundStyle(.white).background(Color(red: 0.22, green: 0.404, blue: 0.796), in: RoundedRectangle(cornerRadius: 9))
-      }.buttonStyle(.plain).accessibilityIdentifier("contacts-account-card-setup")
+      }.buttonStyle(ContactPressStyle()).accessibilityIdentifier("contacts-account-card-setup")
       Button { openPage(myCard == nil ? .sources : .cardSelection) } label: {
         Text(myCard == nil ? "Manage contact source" : "Choose another My Card")
           .font(.caption.weight(.medium)).foregroundStyle(palette.blue)
           .frame(maxWidth: .infinity, minHeight: 44)
-      }.buttonStyle(.plain).accessibilityIdentifier("contacts-account-card-secondary")
+      }.buttonStyle(ContactPressStyle()).accessibilityIdentifier("contacts-account-card-secondary")
     }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
       .background(settingsCardSurface, in: RoundedRectangle(cornerRadius: 12))
       .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line, lineWidth: 0.7).allowsHitTesting(false) }
@@ -1968,12 +2169,12 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         settingsRow("Access status", device.status, icon: "lock.shield", value: "\(device.people.count) visible", id: "contacts-sources-status")
         settingsDivider
         if device.connected {
-          settingsRow("Refresh device contacts", "Read the currently authorized contacts again", icon: "arrow.clockwise", id: "contacts-sources-refresh") { device.refresh() }
+          settingsRow("Refresh device contacts", "Read the currently authorized contacts again", icon: "arrow.clockwise", id: "contacts-sources-refresh") { withoutMotion { clearDirectoryInteraction(); closeDeviceDetails(); device.refresh() } }
           settingsDivider
         }
         if device.hasOptIn || device.requesting {
           settingsRow("Disconnect device contacts", "Clear the app's temporary device snapshot", icon: "link.badge.plus", id: "contacts-sources-disconnect") {
-            closeDeviceDetails(); device.disconnect(); source = .all; filter = .all
+            withoutMotion { clearDirectoryInteraction(); closeDeviceDetails(); device.disconnect(); source = .all; filter = .all }
           }
         } else {
           settingsRow("Connect device contacts", "Optional iOS contacts permission. Limited access is supported.", icon: "person.badge.plus", id: "contacts-sources-connect") { device.connect() }
@@ -2250,7 +2451,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         Text(editingLabel == nil ? "Create Label" : "Save Label")
           .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
           .foregroundStyle(.white).background(Color(red: 0.11, green: 0.33, blue: 0.79), in: RoundedRectangle(cornerRadius: 9))
-      }.buttonStyle(.plain).disabled(labelNameProblem != nil)
+      }.buttonStyle(ContactPressStyle()).disabled(labelNameProblem != nil)
        .opacity(labelNameProblem == nil ? 1 : 0.5).accessibilityIdentifier("contacts-label-form-save")
       Button("Cancel") { returnPage() }.frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("contacts-label-form-cancel")
     }
@@ -2279,7 +2480,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         removeLabel = false
         _ = updateLabel(to: nil)
       } label: { Text("Remove Label").font(.subheadline.weight(.semibold)).foregroundStyle(.red).frame(maxWidth: .infinity, minHeight: 44) }
-        .buttonStyle(.plain).accessibilityIdentifier("contacts-label-remove-confirm")
+        .buttonStyle(ContactPressStyle()).accessibilityIdentifier("contacts-label-remove-confirm")
       Button("Cancel") { removeLabel = false }.frame(maxWidth: .infinity, minHeight: 44)
         .accessibilityIdentifier("contacts-label-remove-cancel")
     }.padding(18)
@@ -2430,7 +2631,7 @@ private struct DeviceDetails: View {
     HStack(spacing: 7) {
       Button(action: onBack) {
         ContactGlyph(name: "chevron.left", size: 19, color: palette.ink).frame(width: 44, height: 44)
-      }.buttonStyle(.plain).accessibilityLabel("Back").accessibilityIdentifier("contacts-device-detail-back")
+      }.buttonStyle(ContactPressStyle()).accessibilityLabel("Back").accessibilityIdentifier("contacts-device-detail-back")
       Spacer(minLength: 4)
       Label("Read only", systemImage: "lock").font(.caption).foregroundStyle(palette.subtle)
       Spacer(minLength: 4)
@@ -2460,7 +2661,7 @@ private struct DeviceDetails: View {
           .background(action == .call ? palette.blue : palette.selected, in: Circle())
         Text(action.title).font(.caption).multilineTextAlignment(.center)
       }.frame(maxWidth: .infinity, minHeight: 48).padding(.vertical, 2).contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.48)
+    }.buttonStyle(ContactPressStyle()).disabled(!enabled).opacity(enabled ? 1 : 0.48)
       .accessibilityIdentifier("contacts-device-action-" + action.title.lowercased())
   }
   private var videoUnavailable: some View {
@@ -2497,7 +2698,7 @@ private struct DeviceDetails: View {
   private func rowAction(_ action: DeviceAction, _ value: String) -> some View {
     Button { handoff(action, value) } label: {
       ContactGlyph(name: action.glyph, size: 19, color: palette.ink).frame(width: 44, height: 44)
-    }.buttonStyle(.plain).accessibilityLabel(action.title + " " + value)
+    }.buttonStyle(ContactPressStyle()).accessibilityLabel(action.title + " " + value)
   }
   private func field<Actions: View>(_ glyph: String, value: String, @ViewBuilder actions: () -> Actions) -> some View {
     Group {
@@ -2693,7 +2894,7 @@ struct DetailView: View {
   private var palette: HomePalette { HomePalette(dark: scheme == .dark) }
   private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
     Button(action: action) { ContactGlyph(name: name, size: 19, color: palette.ink).frame(width: 44, height: 44) }
-      .buttonStyle(.plain).accessibilityLabel(label)
+      .buttonStyle(ContactPressStyle()).accessibilityLabel(label)
   }
   private func title(_ value: String) -> some View {
     Text(value).font(.caption.weight(.medium)).foregroundStyle(palette.subtle).padding(.top, 12).padding(.horizontal, 14)
@@ -2735,7 +2936,7 @@ struct DetailView: View {
           .background(primary ? palette.blue : palette.selected, in: Circle())
         Text(label).font(.caption).multilineTextAlignment(.center)
       }.frame(maxWidth: .infinity)
-    }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.5)
+    }.buttonStyle(ContactPressStyle()).disabled(!enabled).opacity(enabled ? 1 : 0.5)
   }
   private var detailActionPanel: some View {
     Group {
@@ -2767,14 +2968,14 @@ struct DetailView: View {
       Text("Share Contact").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
         .background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
         .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.line, lineWidth: 0.8) }
-    }.buttonStyle(.plain)
+    }.buttonStyle(ContactPressStyle())
     Button {
       book.message = "Blocking and spam reporting are managed by supported phone services."
     } label: {
       Text("Block & Report Spam").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
         .background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
         .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.line, lineWidth: 0.8) }
-    }.buttonStyle(.plain)
+    }.buttonStyle(ContactPressStyle())
   }
 
   private var chosenCard: Person {
@@ -2881,7 +3082,7 @@ struct DetailView: View {
                   VStack(alignment: .leading) { Text("Scan to exchange contact").font(.headline); Text("Show full QR code").font(.caption).foregroundStyle(palette.blue) }
                   Spacer()
                 }.padding(12)
-              }.buttonStyle(.plain)
+              }.buttonStyle(ContactPressStyle())
             } else {
               title("LABELS & GROUPS")
               dataRow("tag", (person.labels ?? []).isEmpty ? "Unlabeled" : (person.labels ?? []).joined(separator: " · "))
@@ -3024,7 +3225,7 @@ struct DetailView: View {
       Button { shareQR.toggle() } label: {
         Label(shareQR ? "Hide QR" : "Show selected QR", systemImage: "qrcode")
           .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44).padding(.horizontal, 12)
-      }.buttonStyle(.plain).accessibilityIdentifier("contacts-share-qr")
+      }.buttonStyle(ContactPressStyle()).accessibilityIdentifier("contacts-share-qr")
       if shareQR {
         if let image = qrImage {
           Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
@@ -3038,12 +3239,12 @@ struct DetailView: View {
       ShareLink(item: ContactTransfer.vCard([chosenCard])) {
         Label("Share selected card as text", systemImage: "square.and.arrow.up")
           .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44).padding(.horizontal, 12)
-      }.buttonStyle(.plain)
+      }.buttonStyle(ContactPressStyle())
       Divider().background(palette.line)
       Button { exportCard = true } label: {
         Label("Save selected vCard file", systemImage: "arrow.down.doc")
           .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 44).padding(.horizontal, 12)
-      }.buttonStyle(.plain).accessibilityIdentifier("contacts-share-export")
+      }.buttonStyle(ContactPressStyle()).accessibilityIdentifier("contacts-share-export")
     }
   }
 
