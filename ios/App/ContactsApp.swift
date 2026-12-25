@@ -817,24 +817,41 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     }.buttonStyle(.plain)
   }
   private var scopedRows: [HomeContact] {
-    let q = query.cleaned.folded
-    return sourced.filter { row in
-      if scope == .favorites && !row.favorite { return false }
-      let fields: [String]
-      switch scope {
-      case .phone: fields = row.local?.numbers ?? row.device?.numbers ?? []
-      case .email: fields = row.local?.addresses ?? row.device?.emails ?? []
-      case .company: fields = [row.organization]
-      case .notes: fields = [row.local?.note ?? ""]
-      case .all, .favorites: fields = [row.name, row.organization] + row.labels + (row.local?.numbers ?? row.device?.numbers ?? []) + (row.local?.addresses ?? row.device?.emails ?? [])
-      }
-      let phones = (scope == .phone || scope == .all || scope == .favorites) ? (row.local?.numbers ?? row.device?.numbers ?? []) : []
-      return Directory.matches(fields, phoneNumbers: phones, query: q)
-    }.sorted {
-      let comparison = $0.name.localizedStandardCompare($1.name)
-      if comparison == .orderedSame { return $0.id < $1.id }
-      return descending ? comparison == .orderedDescending : comparison == .orderedAscending
+    let queryKey = query.cleaned.folded
+    let rows = sourced.filter { row in matchesScope(row, queryKey: queryKey) }
+    return rows.sorted(by: scopeOrder)
+  }
+
+  private func scopeOrder(_ first: HomeContact, _ second: HomeContact) -> Bool {
+    let comparison = first.name.localizedStandardCompare(second.name)
+    if comparison == .orderedSame { return first.id < second.id }
+    return descending ? comparison == .orderedDescending : comparison == .orderedAscending
+  }
+
+  private func matchesScope(_ row: HomeContact, queryKey: String) -> Bool {
+    if scope == .favorites && !row.favorite { return false }
+    let numbers: [String] = row.local?.numbers ?? row.device?.numbers ?? []
+    let emails: [String] = row.local?.addresses ?? row.device?.emails ?? []
+    var fields: [String] = []
+    var phoneFields: [String] = []
+    switch scope {
+    case .phone:
+      fields = numbers
+      phoneFields = numbers
+    case .email:
+      fields = emails
+    case .company:
+      fields = [row.organization]
+    case .notes:
+      fields = [row.local?.note ?? ""]
+    case .all, .favorites:
+      fields = [row.name, row.organization]
+      fields.append(contentsOf: row.labels)
+      fields.append(contentsOf: numbers)
+      fields.append(contentsOf: emails)
+      phoneFields = numbers
     }
+    return Directory.matches(fields, phoneNumbers: phoneFields, query: queryKey)
   }
 
   private var searchPage: some View {
@@ -1177,78 +1194,135 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
 
   private func panelView(_ item: HomePanel) -> some View {
     VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Text(item == .profile ? "My Card" : item == .manage ? "Fix & Manage" : item.rawValue.capitalized).font(.title2.weight(.semibold))
-        Spacer()
-        Button("Close") { panel = nil }.foregroundStyle(palette.blue)
-      }
+      panelHeader(item)
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          if item == .pickFavorite {
-            ForEach(Directory.visible(book.people, "")) { person in
-              Button((person.favorite ? "Remove " : "Add ") + person.name + " · " + Directory.listCaption(person) + " · " + String(person.id.uuidString.prefix(6))) {
-                var next = person; next.favorite.toggle()
-                if let rows = try? Directory.put(book.people, next) { _ = book.save(rows) }
-              }
-            }
-          } else if item == .labelMembers {
-            Text(selectedGroup).font(.headline)
-            ForEach(Directory.visible(book.people, "")) { person in
-              let assigned = (person.labels ?? []).contains(selectedGroup)
-              Button((assigned ? "Remove " : "Add ") + person.name + " · " + Directory.listCaption(person) + " · " + String(person.id.uuidString.prefix(6))) {
-                var next = person
-                let old = next.labels ?? []
-                next.labels = assigned ? old.filter { $0 != selectedGroup } : old + [selectedGroup]
-                if let rows = try? Directory.put(book.people, next) { _ = book.save(rows) }
-              }
-            }
-          } else if item == .labels {
-            ForEach(groups, id: \.self) { group in Button(group) { selectedGroup = group; panel = .labelMembers } }
-          } else if item == .profile {
-            Text("Choose which Grapsee local contact represents you. This is not your system contact card.").foregroundStyle(palette.subtle)
-            if let myCard {
-              Button("Remove My Card selection") { personalCard = "" }.foregroundStyle(palette.blue)
-              Text(myCard.name).font(.headline)
-            }
-            ForEach(Directory.visible(book.people, "")) { person in
-              Button(person.name + " · " + Directory.listCaption(person) + " · " + String(person.id.uuidString.prefix(6))) { personalCard = person.id.uuidString; panel = nil }.foregroundStyle(palette.blue)
-            }
-            if book.people.isEmpty {
-              Button("Create a local contact") { panel = nil; draft = DraftRoute(person: Person(), isNew: true) }
-            }
-          } else if item == .groups {
-            if groups.isEmpty { Text("No device groups are available.").foregroundStyle(palette.subtle) }
-            ForEach(groups, id: \.self) { group in
-              Button(group) { filter = .group(group); panel = nil }.foregroundStyle(palette.blue)
-            }
-            Button("Unlabeled") { filter = .unlabeled; panel = nil }.foregroundStyle(palette.blue)
-          } else if item == .filters {
-            Button(descending ? "Sort A to Z" : "Sort Z to A") { descending.toggle(); panel = nil }
-            Button("Show all contacts") { filter = .all; scope = .all; panel = nil }
-            Button("Show favorites") { if page == .search { scope = .favorites } else { filter = .favorites }; panel = nil }
-            ForEach(ContactSource.allCases, id: \.self) { item in Button(item.rawValue) { source = item; filter = .all; panel = nil } }
-          } else {
-            Button("My Card") { panel = nil; navigate(.card) }
-            Button("Groups & Labels") { panel = nil; navigate(.groups) }
-            Button("Import, Export & Backup") { panel = nil; navigate(.backup) }
-            Button("Recently Deleted") { panel = nil; navigate(.deleted) }
-            Text(device.status).font(.subheadline).foregroundStyle(palette.subtle)
-            Text("Grapsee contacts are stored separately. Connecting device contacts shows shared entries read-only; no entries are copied, merged, edited or synced.").foregroundStyle(palette.subtle)
-            if device.connected { Button("Refresh device contacts") { device.refresh() } }
-            if device.hasOptIn || device.requesting {
-              Button("Disconnect device contacts") { deviceSelection = nil; device.disconnect(); source = .all; filter = .all }
-            } else { Button("Connect device contacts") { device.connect() } }
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-              Button("iPhone permission settings") { openURL(url) }
-            }
-            Button("Add local contact") { panel = nil; draft = DraftRoute(person: Person(), isNew: true) }
-          }
+          panelContents(item)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
     }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(palette.paper.ignoresSafeArea()).foregroundStyle(palette.ink)
       .presentationDetents([.medium, .large])
   }
+
+  private func panelHeader(_ item: HomePanel) -> some View {
+    let title = item == .profile ? "My Card" : item == .manage ? "Fix & Manage" : item.rawValue.capitalized
+    return HStack {
+      Text(title).font(.title2.weight(.semibold))
+      Spacer()
+      Button("Close") { panel = nil }.foregroundStyle(palette.blue)
+    }
+  }
+
+  private func panelContents(_ item: HomePanel) -> AnyView {
+    switch item {
+    case .pickFavorite: return AnyView(favoritePicker)
+    case .labelMembers: return AnyView(labelMemberPicker)
+    case .labels: return AnyView(labelPicker)
+    case .profile: return AnyView(profilePicker)
+    case .groups: return AnyView(groupPicker)
+    case .filters: return AnyView(filterPicker)
+    default: return AnyView(settingsPicker)
+    }
+  }
+
+  private func pickerDescription(_ person: Person) -> String {
+    let identifier = String(person.id.uuidString.prefix(6))
+    return [person.name, Directory.listCaption(person), identifier].joined(separator: " · ")
+  }
+
+  private var favoritePicker: some View {
+    let rows = Directory.visible(book.people, "")
+    return ForEach(rows) { person in
+      let prefix = person.favorite ? "Remove " : "Add "
+      Button(prefix + pickerDescription(person)) {
+        var next = person
+        next.favorite.toggle()
+        if let updated = try? Directory.put(book.people, next) { _ = book.save(updated) }
+      }
+    }
+  }
+
+  private var labelMemberPicker: some View {
+    let rows = Directory.visible(book.people, "")
+    return VStack(alignment: .leading, spacing: 12) {
+      Text(selectedGroup).font(.headline)
+      ForEach(rows) { person in
+        let assigned = (person.labels ?? []).contains(selectedGroup)
+        let prefix = assigned ? "Remove " : "Add "
+        Button(prefix + pickerDescription(person)) {
+          var next = person
+          let old = next.labels ?? []
+          next.labels = assigned ? old.filter { $0 != selectedGroup } : old + [selectedGroup]
+          if let updated = try? Directory.put(book.people, next) { _ = book.save(updated) }
+        }
+      }
+    }
+  }
+
+  private var labelPicker: some View {
+    ForEach(groups, id: \.self) { group in
+      Button(group) { selectedGroup = group; panel = .labelMembers }
+    }
+  }
+
+  private var profilePicker: some View {
+    let rows = Directory.visible(book.people, "")
+    return VStack(alignment: .leading, spacing: 12) {
+      Text("Choose which Grapsee local contact represents you. This is not your system contact card.").foregroundStyle(palette.subtle)
+      if let myCard {
+        Button("Remove My Card selection") { personalCard = "" }.foregroundStyle(palette.blue)
+        Text(myCard.name).font(.headline)
+      }
+      ForEach(rows) { person in
+        Button(pickerDescription(person)) { personalCard = person.id.uuidString; panel = nil }.foregroundStyle(palette.blue)
+      }
+      if book.people.isEmpty {
+        Button("Create a local contact") { panel = nil; draft = DraftRoute(person: Person(), isNew: true) }
+      }
+    }
+  }
+
+  private var groupPicker: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if groups.isEmpty { Text("No device groups are available.").foregroundStyle(palette.subtle) }
+      ForEach(groups, id: \.self) { group in
+        Button(group) { filter = .group(group); panel = nil }.foregroundStyle(palette.blue)
+      }
+      Button("Unlabeled") { filter = .unlabeled; panel = nil }.foregroundStyle(palette.blue)
+    }
+  }
+
+  private var filterPicker: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Button(descending ? "Sort A to Z" : "Sort Z to A") { descending.toggle(); panel = nil }
+      Button("Show all contacts") { filter = .all; scope = .all; panel = nil }
+      Button("Show favorites") { if page == .search { scope = .favorites } else { filter = .favorites }; panel = nil }
+      ForEach(ContactSource.allCases, id: \.self) { item in
+        Button(item.rawValue) { source = item; filter = .all; panel = nil }
+      }
+    }
+  }
+
+  private var settingsPicker: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Button("My Card") { panel = nil; navigate(.card) }
+      Button("Groups & Labels") { panel = nil; navigate(.groups) }
+      Button("Import, Export & Backup") { panel = nil; navigate(.backup) }
+      Button("Recently Deleted") { panel = nil; navigate(.deleted) }
+      Text(device.status).font(.subheadline).foregroundStyle(palette.subtle)
+      Text("Grapsee contacts are stored separately. Connecting device contacts shows shared entries read-only; no entries are copied, merged, edited or synced.").foregroundStyle(palette.subtle)
+      if device.connected { Button("Refresh device contacts") { device.refresh() } }
+      if device.hasOptIn || device.requesting {
+        Button("Disconnect device contacts") { deviceSelection = nil; device.disconnect(); source = .all; filter = .all }
+      } else { Button("Connect device contacts") { device.connect() } }
+      if let url = URL(string: UIApplication.openSettingsURLString) {
+        Button("iPhone permission settings") { openURL(url) }
+      }
+      Button("Add local contact") { panel = nil; draft = DraftRoute(person: Person(), isNew: true) }
+    }
+  }
+
 }
 private struct DeviceDetails: View {
   let row: DevicePerson
