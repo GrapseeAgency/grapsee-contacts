@@ -2,9 +2,9 @@
 
 ## One job per screen
 
-**People** is the starting point: local count, search, All people/Favorites, and Add person. **Contact** contains the fields you filled in; an absent number or address does not leave a fake action on screen. **New/Edit person** uses an explicit Save. Canceling a changed draft asks whether to discard it. Deletion is confirmed by the person using the app.
+**Contacts** is the starting point: real count, search, label and favorite filters, My Card, alphabetical directory, Add person and explicit device source controls. **Contact** contains the fields you filled in; an absent number or address does not leave a fake action on screen. **New/Edit person** uses an explicit Save. Canceling a changed draft asks whether to discard it. Deletion is confirmed by the person using the app.
 
-The paper and evergreen palette describes a personal index, not a web dashboard. Android uses Material 3, platform insets and a system-derived dark-mode switch. iOS uses native lists, form sheets, Dynamic Type styles, NavigationStack and the system dark appearance. Buttons retain text labels. Both apps use monograms, not externally fetched photographs. Screen-reader behavior, contrast, rotation and large text still need native-device review.
+The user-provided Home reference uses warm paper, restrained cobalt, tactile cards and charcoal/navy dark appearance. Android uses native Compose and platform insets; iOS uses SwiftUI with Dynamic Type, NavigationStack and system appearance. Buttons retain text labels. Both apps use monograms or authorized device thumbnails, never externally fetched photographs. Screen-reader behavior, contrast, rotation and large text still need native-device review.
 
 ## Data and state
 
@@ -22,4 +22,4 @@ A normal phone number may enable an OS dial handoff. Numbers with extensions, * 
 
 ## Scope boundaries
 
-No sync, global contacts provider, background task, network service, Android role request, Siri integration, chat, data broker, analytics SDK, real profile samples or sign-in flow. Those features require separate design and consent. No notification, contacts, call or location permission is requested.
+No sync, global contacts provider, background task, network service, Android role request, Siri integration, chat, data broker, analytics SDK, real profile samples or sign-in flow. Those features require separate design and consent. Optional device contact authorization is user-initiated and only displayed locally; there is no app-initiated provider write. Android additionally allows optional on-device microphone use for search, with no cloud fallback. No notification, call or location permission is requested.

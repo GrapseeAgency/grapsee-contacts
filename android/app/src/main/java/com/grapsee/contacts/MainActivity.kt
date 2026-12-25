@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,6 +43,7 @@ import kotlinx.coroutines.withContext
 
 class BookModel(app: Application) : AndroidViewModel(app) {
     private val store = LocalBook(app)
+    internal val device = DeviceContactsState(app, viewModelScope)
     var rows by mutableStateOf<List<Contact>>(emptyList())
         private set
 
@@ -94,28 +96,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
         setContent {
             val scheme =
                 if (isSystemInDarkTheme())
                     darkColorScheme(
-                        primary = Color(0xff99dcc9),
-                        secondary = Color(0xffdac78c),
-                        surface = Color(0xff17211e),
+                        primary = Color(0xff80aaff),
+                        secondary = Color(0xffbcc5d5),
+                        surface = Color(0xff17191d),
+                        surfaceContainer = Color(0xff25282e),
                     )
                 else
                     lightColorScheme(
-                        primary = Color(0xff176452),
+                        primary = Color(0xff245bbb),
                         onPrimary = Color.White,
-                        secondary = Color(0xff725921),
-                        surface = Color(0xfffcfaf4),
-                        surfaceContainer = Color(0xfff2f2e8),
+                        secondary = Color(0xff555c67),
+                        surface = Color(0xfffaf9f5),
+                        surfaceContainer = Color(0xfff5f2ed),
                     )
             MaterialTheme(colorScheme = scheme) {
                 Surface(modifier = Modifier.fillMaxSize()) { Book(model) }
             }
         }
     }
+    override fun onResume() { super.onResume(); model.device.resume() }
+    override fun onPause() { model.device.pause(); super.onPause() }
 }
 
 @Composable
@@ -137,7 +145,11 @@ private fun Book(vm: BookModel) {
         }
     }
     BackHandler(enabled = screen == "detail" && !vm.loading) { screen = "list" }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
+    if ((screen == "list" || (screen == "detail" && selected == null)) && vm.readable) {
+        ContactsHome(vm, query, { query = it }, stars, { stars = it },
+            addLocal = { currentId = null; screen = "edit" },
+            openLocal = { currentId = it.id; screen = "detail" })
+    } else Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(16.dp))
         if (!vm.readable) {
             Text("Grapsee Contacts", style = MaterialTheme.typography.headlineSmall)
@@ -201,106 +213,7 @@ private fun Book(vm: BookModel) {
                     Text("Delete contact", color = MaterialTheme.colorScheme.error)
                 }
             }
-        } else {
-            Text(
-                "GRAPSEE  /  CONTACTS",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "People",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Button(
-                    onClick = {
-                        currentId = null
-                        screen = "edit"
-                    }
-                ) {
-                    Text("Add person")
-                }
-            }
-            Text(
-                if (vm.rows.size == 1) "1 contact on this device"
-                else "${vm.rows.size} contacts on this device",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(14.dp))
-            OutlinedTextField(
-                query,
-                { query = it },
-                label = { Text("Search contacts") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!stars, { stars = false }, { Text("All people") })
-                FilterChip(stars, { stars = true }, { Text("Favorites") })
-            }
-            val visible =
-                remember(vm.rows, query, stars) { Directory.visible(vm.rows, query, stars) }
-            if (visible.isEmpty())
-                Column(
-                    Modifier.padding(vertical = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        when {
-                            query.isNotBlank() -> "No matches"
-                            stars -> "No favorites yet"
-                            else -> "Your people, together."
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    Text(
-                        when {
-                            query.isNotBlank() -> "Try another name, company, phone or email."
-                            stars -> "Mark a contact as a favorite from their details."
-                            else -> "Add your first person. Your address book stays on this device."
-                        }
-                    )
-                }
-            else {
-                val phoneSuffixes = remember(visible) { Directory.listPhoneSuffixes(visible) }
-                LazyColumn {
-                    items(visible, key = { it.id }) { c ->
-                        val caption = Directory.listCaption(c)
-                        val suffix = phoneSuffixes[c.id]
-                        val rowModifier = if (suffix == null) Modifier else {
-                            val spoken = suffix.toList().joinToString(" ")
-                            val favorite = if (c.favorite) ", Favorite" else ""
-                            Modifier.semantics {
-                                contentDescription = "${c.name}, $caption, Phone ends in $spoken$favorite"
-                            }
-                        }
-                        ListItem(
-                            modifier =
-                                rowModifier.clickable {
-                                    currentId = c.id
-                                    screen = "detail"
-                                },
-                            headlineContent = { Text(c.name) },
-                            supportingContent = {
-                                if (suffix == null) Text(caption)
-                                else Column {
-                                    Text(caption)
-                                    Text("Phone ends in $suffix")
-                                }
-                            },
-                            leadingContent = { Avatar(c.name) },
-                            trailingContent = {
-                                if (c.favorite)
-                                    Text("★", color = MaterialTheme.colorScheme.secondary)
-                            },
-                        )
-                        HorizontalDivider()
-                    }
-                }
-            }
+
         }
     }
     if (deletion && selected != null)
@@ -324,12 +237,8 @@ private fun Book(vm: BookModel) {
             dismissButton = { TextButton(onClick = { deletion = false }) { Text("Keep contact") } },
         )
     vm.notice?.let {
-        AlertDialog(
-            onDismissRequest = { vm.notice = null },
-            title = { Text("Contacts") },
-            text = { Text(it) },
-            confirmButton = { TextButton(onClick = { vm.notice = null }) { Text("OK") } },
-        )
+        val palette = homeColors()
+        TactileSheet("Contacts",palette,{ vm.notice = null }) { Text(it,color=palette.ink) }
     }
 }
 

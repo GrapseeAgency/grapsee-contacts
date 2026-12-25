@@ -2,7 +2,7 @@
 
 ### Is Grapsee Contacts the same as my phone’s Contacts app?
 
-No. It is a separate Grapsee address book. It opens empty and shows only records you create here. There is no system contacts permission prompt or hidden import.
+No. It is a separate Grapsee address book. It opens empty until you add local records. Device contacts are optional: Connect asks for permission and displays the authorized device directory without importing or overwriting your private book. On Android the device editor can make changes you explicitly save; on iPhone device contacts are read-only in this version.
 
 ### Which platforms does the repository target?
 

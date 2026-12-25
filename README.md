@@ -6,7 +6,7 @@ A native, local address book for the people you choose to keep close. Add a name
 
 ## Try the first minute
 
-Open **People** and tap **Add person**. A name is all you need. Organization, phone, email and a private note are optional. Save, mark the person as a favorite and return to **People → Favorites**. To remove a record, open the person, choose **Delete contact**, then confirm.
+Open **Contacts** and tap the plus button (**Add person**). A name is all you need. Organization, phone, email and a private note are optional. Save, mark the person as a favorite and return to **Contacts → Favorites**. To remove a record, open the person, choose **Delete contact**, then confirm.
 
 Search matches names, organizations, emails and phone numbers, including common phone-number formatting. Notes stay out of search. People with the same name remain separate records.
 
@@ -17,7 +17,7 @@ Search matches names, organizations, emails and phone numbers, including common 
 
 ## Where it fits
 
-Grapsee is a technology company. Contacts is its standalone local address book project. A phone or email button hands the selected address to the operating system only when you tap it. The OS chooses the eligible app and its confirmation flow. Contacts does not assume Grapsee Phone or GrapMail is installed, does not read your system address book, and does not exchange records with Calendar.
+Grapsee is a technology company. Contacts is its standalone local address book project. A phone or email button hands the selected address to the operating system only when you tap it. The OS chooses the eligible app and its confirmation flow. Contacts does not assume Grapsee Phone or GrapMail is installed, does not exchange records with Calendar, and never imports system contacts automatically. You can explicitly connect device contacts: Android shows the device directory and opens the device editor for user-controlled changes; iOS shows authorized or shared contacts read-only alongside the independent private book. Device contacts are not copied into the Grapsee book.
 
 ## Source
 

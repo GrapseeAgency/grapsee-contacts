@@ -4,7 +4,13 @@ import json, plistlib, re, struct, subprocess, tempfile, xml.etree.ElementTree a
 r=Path(__file__).resolve().parents[1]
 M=ET.parse(r/"android/app/src/main/AndroidManifest.xml")
 a="{http://schemas.android.com/apk/res/android}"
-assert not M.findall("uses-permission")
+assert {p.get(a+"name") for p in M.findall("uses-permission")} == {"android.permission.READ_CONTACTS", "android.permission.RECORD_AUDIO"}
+home=(r/"android/app/src/main/java/com/grapsee/contacts/ContactsHome.kt").read_text()
+provider=(r/"android/app/src/main/java/com/grapsee/contacts/DeviceContacts.kt").read_text()
+voice=(r/"android/app/src/main/java/com/grapsee/contacts/OnDeviceVoice.kt").read_text()
+assert "RequestPermission" in home and "READ_CONTACTS" in home and "ACTION_INSERT" in home and "ACTION_DIAL" in home
+assert "resolver.query(" in provider and not any(f"resolver.{operation}(" in provider for operation in ["insert", "update", "delete", "applyBatch"])
+assert "createOnDeviceSpeechRecognizer" in voice and "createSpeechRecognizer(" not in voice and "RECORD_AUDIO" in voice
 assert M.find("application").get(a+"allowBackup")=="false"
 assert M.find("application/activity/intent-filter/action").get(a+"name")=="android.intent.action.MAIN"
 assert "ACTION_DIAL" in (r/"android/app/src/main/java/com/grapsee/contacts/MainActivity.kt").read_text()

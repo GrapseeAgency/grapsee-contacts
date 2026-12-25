@@ -1,0 +1,522 @@
+package com.grapsee.contacts
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.provider.ContactsContract
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.Normalizer
+import java.util.Locale
+
+internal data class HomeColors(val canvas: Color, val row: Color, val card: Color, val rule: Color,
+    val ink: Color, val muted: Color, val cobalt: Color, val pill: Color, val rail: Color, val header: Color)
+@Composable internal fun homeColors(): HomeColors =
+    if (isSystemInDarkTheme()) HomeColors(Color(0xff17191d),Color(0xff1e2025),Color(0xff25282e),Color(0xff40434a),
+        Color(0xfff0f2f6),Color(0xffb4bdcb),Color(0xff8db4ff),Color(0xff243958),Color(0xff22262c),Color(0xff21242a))
+    else HomeColors(Color(0xfffaf9f5),Color(0xfffdfcf8),Color(0xfffbf4ea),Color(0xffd8d5ce),
+        Color(0xff171b22),Color(0xff5d626a),Color(0xff245abb),Color(0xffdfe7f9),Color(0xfff1eee8),Color(0xfff8f5ee))
+
+private data class Entry(val person: Contact, val system: DevicePerson? = null) {
+    val groups get() = system?.groups.orEmpty()
+    val phones get() = system?.phones ?: listOfNotNull(person.phone.takeIf { it.isNotBlank() })
+}
+internal fun contactSection(name: String): String {
+    val c = Normalizer.normalize(name.trim(), Normalizer.Form.NFD).firstOrNull()?.uppercaseChar()
+    return if (c != null && c in 'A'..'Z') c.toString() else "#"
+}
+internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boolean): String {
+    if (masked) return Directory.listCaption(contact)
+    return (listOf(contact.phone.takeIf { it.isNotBlank() }, contact.organization.takeIf { it.isNotBlank() }) +
+        groups.sorted().map { it.takeIf(String::isNotBlank) })
+        .filterNotNull().distinct().joinToString(" • ").ifBlank {
+            contact.email.ifBlank { "Contact" }
+        }
+}
+
+@Composable internal fun ContactsHome(
+    vm: BookModel, query: String, updateQuery: (String) -> Unit, stars: Boolean, updateStars: (Boolean) -> Unit,
+    addLocal: () -> Unit, openLocal: (Contact) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val p = homeColors()
+    val device = vm.device
+    var label by rememberSaveable { mutableStateOf<String?>(null) }
+    var sheet by remember { mutableStateOf<String?>(null) }
+    var numberAction by remember { mutableStateOf<Pair<Entry, Boolean>?>(null) }
+    var nameSort by rememberSaveable { mutableStateOf(false) }
+    var cardQuery by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val lazyState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val grant = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) { device.connect(); label = null; updateStars(false); sheet = null }
+        else vm.notice = "Device contact access was not granted. Your private address book is still available."
+    }
+    val all = remember(device.enabled, device.directory, vm.rows) {
+        if (device.enabled) device.directory.people.map { Entry(it.contact, it) } else vm.rows.map { Entry(it) }
+    }
+    val ordered = remember(all) {
+        val rank = Directory.visible(all.map { it.person }, "").mapIndexed { i,c -> c.id to i }.toMap()
+        all.sortedBy { rank[it.person.id] ?: Int.MAX_VALUE }
+    }
+    val favorites = ordered.filter { it.person.favorite }
+    val allGroups = (listOf("Family", "Work", "Friends") + all.flatMap { it.groups }.sorted()).distinct()
+        .filterNot { it == "All" || it == "Favorites" || it == "Unlabeled" }
+    val card = ordered.find { it.person.id == (if (device.enabled) device.deviceCard else device.localCard) }
+    val matchesIds = remember(all, query, stars) {
+        Directory.visible(all.map { it.person }, query, stars).mapTo(mutableSetOf()) { it.id }
+    }
+    val visible = ordered.filter {
+        val match = it.person.id in matchesIds || (!stars || it.person.favorite) &&
+            query.isNotBlank() && (it.phones.any { phone -> Directory.visible(listOf(it.person.copy(phone = phone)), query).isNotEmpty() }
+                || it.groups.any { g -> g.contains(query.trim(), ignoreCase = true) })
+        match && when (label) { null -> true; "Unlabeled" -> it.groups.isEmpty(); else -> label?.let { group -> group in it.groups } == true }
+    }.let { if (nameSort) it.reversed() else it }
+    val sections = visible.groupBy { contactSection(it.person.name) }.entries
+        .sortedWith(compareBy<Map.Entry<String,List<Entry>>> { if (it.key == "#") 1 else 0 }.thenBy { if (nameSort) -it.key[0].code else it.key[0].code })
+    val suffixes = Directory.listPhoneSuffixes(visible.map { it.person })
+    fun openIntent(intent: Intent) {
+        try { ctx.startActivity(intent) }
+        catch (_: ActivityNotFoundException) { vm.notice = "No app is available for this action." }
+        catch (_: SecurityException) { vm.notice = "Your device blocked this action." }
+    }
+    fun open(entry: Entry) {
+        if (entry.system != null) openIntent(Intent(Intent.ACTION_VIEW, entry.system.lookup))
+        else openLocal(entry.person)
+    }
+    fun add() {
+        if (device.enabled) sheet = "add" else addLocal()
+    }
+    fun chooseSource() {
+        if (device.enabled) { device.disconnect(); label = null; updateStars(false); sheet = null }
+        else sheet = "connect"
+    }
+    fun callOrMessage(number: String, message: Boolean) {
+        val normalized = Contact(phone = number).dialDigits() ?: return
+        openIntent(Intent(if (message) Intent.ACTION_SENDTO else Intent.ACTION_DIAL,
+            Uri.fromParts(if (message) "smsto" else "tel", normalized, null)))
+    }
+    fun startCommunication(entry: Entry, message: Boolean) {
+        val numbers = entry.phones.filter { Contact(phone = it).dialDigits() != null }
+        if (numbers.size == 1) callOrMessage(numbers[0],message)
+        else if (numbers.size > 1) numberAction = entry to message
+    }
+    val mainItemIndices = linkedMapOf<String,Int>()
+    var nextIndex = 1 // The header block is one lazy item.
+    sections.forEach { (key, list) -> mainItemIndices[key] = nextIndex; nextIndex += list.size + 1 }
+    val voice = rememberOnDeviceVoice(updateQuery) { vm.notice = it }
+
+    Column(Modifier.fillMaxSize().background(p.canvas).safeDrawingPadding().imePadding()) {
+        Box(Modifier.weight(1f)) {
+            LazyColumn(state = lazyState, modifier = Modifier.fillMaxSize().testTag("contacts-list"), contentPadding = PaddingValues(bottom = 6.dp)) {
+                item(key = "home-top") {
+                    Column(Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(28.dp))
+                        Row(Modifier.padding(horizontal = 15.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(34.dp).clip(CircleShape).clickable { sheet = "card" }, contentAlignment = Alignment.Center) {
+                                if (card != null) HomeAvatar(card,p,30) else Glyph("person",p.muted,24)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Contacts",fontSize = 20.sp,fontWeight = FontWeight.SemiBold,color = p.ink)
+                                Text("${all.size} ${if (all.size == 1) "contact" else "contacts"}",fontSize = 12.sp,color = p.muted)
+                            }
+                            IconTap("plus","Add person",p.ink,action=::add)
+                            IconTap("menu","Menu",p.ink) { sheet = "menu" }
+                        }
+                        Spacer(Modifier.height(13.dp))
+                        Row(Modifier.padding(horizontal = 15.dp).fillMaxWidth().heightIn(min = 42.dp)
+                            .shadow(1.dp,RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp)).background(p.row)
+                            .border(1.dp,p.rule,RoundedCornerShape(8.dp)).padding(start = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Glyph("search",p.muted,20)
+                            Spacer(Modifier.width(8.dp))
+                            BasicTextField(query,updateQuery,singleLine = true,
+                                textStyle = TextStyle(color = p.ink,fontSize = 14.sp),
+                                cursorBrush = SolidColor(p.cobalt),
+                                modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search contacts" },
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (query.isEmpty()) Text(if (all.isEmpty()) "Search contacts" else "Search ${all.size} contacts...",
+                                            color = p.muted,fontSize = 14.sp,maxLines = 1,overflow = TextOverflow.Ellipsis)
+                                        inner()
+                                    }
+                                })
+                            if (query.isNotEmpty()) IconTap("close","Clear search",p.muted) { updateQuery("") }
+                            IconTap("mic",if (voice.listening) "Stop voice search" else "Voice search",
+                                if (voice.listening) p.cobalt else p.muted,action=voice.startOrStop)
+                            IconTap("sliders","Sort and filter",p.muted) { sheet = "filter" }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            val chips = listOf("All" to all.size, "Favorites" to favorites.size) +
+                                allGroups.map { g -> g to all.count { g in it.groups } } +
+                                ("Unlabeled" to all.count { it.groups.isEmpty() })
+                            items(chips,key = { it.first }) { (title,count) ->
+                                val active = when (title) { "All" -> !stars && label == null; "Favorites" -> stars; else -> !stars && label == title }
+                                Column(Modifier.testTag("filter-" + title).heightIn(min = 39.dp).clip(RoundedCornerShape(18.dp))
+                                    .background(if (active) p.pill else p.canvas)
+                                    .then(if (active) Modifier else Modifier.border(1.dp,p.rule,RoundedCornerShape(18.dp)))
+                                    .clickable { updateStars(title == "Favorites"); label = title.takeUnless { it == "All" || it == "Favorites" } }
+                                    .padding(horizontal = 12.dp,vertical = 5.dp),horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(title,color = if (active) p.cobalt else p.ink,fontSize = 12.sp,fontWeight = FontWeight.Medium)
+                                    Text("($count)",fontSize = 11.sp,color = if (active) p.cobalt else p.muted)
+                                }
+                            }
+                        }
+                        if (query.isBlank() && !stars && label == null) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("MY CARD",fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp))
+                        Spacer(Modifier.height(7.dp))
+                        Row(Modifier.padding(horizontal = 15.dp).fillMaxWidth().heightIn(min = 70.dp)
+                            .shadow(2.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp))
+                            .background(p.card).border(1.dp,p.rule,RoundedCornerShape(11.dp))
+                            .clickable { if (card == null) sheet = "card" else open(card) }
+                            .padding(11.dp),verticalAlignment = Alignment.CenterVertically) {
+                            if (card != null) Box {
+                                HomeAvatar(card,p,49)
+                                Text("Me",fontSize = 10.sp,fontWeight = FontWeight.Medium,color = Color.White,
+                                    modifier = Modifier.align(Alignment.BottomEnd).clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xff245abb)).padding(horizontal = 5.dp,vertical = 1.dp))
+                            } else Box(Modifier.size(49.dp).clip(CircleShape).background(p.pill),contentAlignment = Alignment.Center) { Glyph("person",p.cobalt,28) }
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(card?.person?.name ?: "Set up My Card",fontSize = 14.sp,fontWeight = FontWeight.SemiBold,color = p.ink)
+                                Text(if (card == null) "Choose your own contact" else listOf("My Card",card.person.phone).filter { it.isNotBlank() }.joinToString(" • "),
+                                    fontSize = 12.sp,color = p.muted,maxLines = 2,overflow = TextOverflow.Ellipsis)
+                                card?.person?.email?.takeIf { it.isNotEmpty() }?.let { Text(it,fontSize = 12.sp,color = p.muted,maxLines = 1,overflow = TextOverflow.Ellipsis) }
+                            }
+                            Glyph("chevron",p.muted,19)
+                        }
+                        Spacer(Modifier.height(15.dp))
+                        Row(Modifier.padding(horizontal = 15.dp),verticalAlignment = Alignment.CenterVertically) {
+                            Glyph("star-fill",p.cobalt,14)
+                            Spacer(Modifier.width(5.dp))
+                            Text("FAVORITES (${minOf(6,favorites.size)})",fontSize = 12.sp,color = p.muted)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        if (favorites.isEmpty()) Text("Star a contact to keep them close.",fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp,vertical = 12.dp))
+                        else if (query.isBlank() && !stars && label == null) LazyRow(contentPadding = PaddingValues(horizontal = 15.dp),horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            items(favorites.take(6),key = { "fav:" + it.person.id }) { entry ->
+                                Column(Modifier.width(53.dp).clickable { open(entry) },horizontalAlignment = Alignment.CenterHorizontally) {
+                                    HomeAvatar(entry,p,49)
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(entry.person.name,fontSize = 12.sp,lineHeight = 14.sp,color = p.ink,maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(15.dp))
+                        if (!device.enabled) {
+                            Row(Modifier.padding(horizontal=15.dp).fillMaxWidth().clip(RoundedCornerShape(9.dp))
+                                .border(1.dp,p.rule,RoundedCornerShape(9.dp)).clickable { sheet = "connect" }.padding(9.dp),
+                                verticalAlignment=Alignment.CenterVertically) {
+                                Glyph("contacts",p.cobalt,20); Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)){
+                                    Text("Connect device contacts",fontSize=13.sp,fontWeight=FontWeight.Medium,color=p.ink)
+                                    Text("Optional · private address book kept separate",fontSize=11.sp,color=p.muted)
+                                }; Glyph("chevron",p.muted,15)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        }
+                        Text(if (stars) "FAVORITES" else label?.uppercase() ?: "ALL CONTACTS",
+                            fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp))
+                        Spacer(Modifier.height(5.dp))
+                        HorizontalDivider(color=p.rule)
+                        if (device.enabled && device.busy) LinearProgressIndicator(Modifier.fillMaxWidth(),color=p.cobalt)
+                        device.error?.let { if (device.enabled) Text(it,Modifier.padding(15.dp),color=p.muted,fontSize=12.sp) }
+                        if (visible.isEmpty() && !device.busy) Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Text(if (query.isNotBlank()) "No matches" else if (stars) "No favorites yet" else "No contacts here",fontWeight=FontWeight.SemiBold,color=p.ink)
+                            Text(if (query.isNotBlank()) "Try another name, phone, email or organization." else if (device.enabled) "Add a contact to your device, or use your private address book." else "Add a person to start your private address book.",fontSize=13.sp,color=p.muted)
+                        }
+                    }
+                }
+                sections.forEach { (section,entries) ->
+                    item(key = "section:$section") {
+                        Box(Modifier.fillMaxWidth().background(p.header).padding(start=15.dp,top=5.dp,bottom=5.dp)) {
+                            Text(section,fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+                        }
+                        HorizontalDivider(color=p.rule)
+                    }
+                    items(entries,key = { "row:" + it.person.id }) { entry ->
+                        val c = entry.person
+                        val suffix = suffixes[c.id]
+                        val caption = contactCaption(c,entry.groups,suffix != null)
+                        val description = if (suffix == null) null else "${c.name}, ${Directory.listCaption(c)}, Phone ends in ${suffix.toList().joinToString(" ")}${if(c.favorite) ", Favorite" else ""}"
+                        Row(Modifier.fillMaxWidth().background(p.row).padding(start=15.dp,end=21.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).heightIn(min=47.dp).then(if(description == null) Modifier else Modifier.semantics { contentDescription=description })
+                                .clickable { open(entry) }.padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically) {
+                                Box {
+                                    HomeAvatar(entry,p,34)
+                                    if(c.favorite) Box(Modifier.align(Alignment.BottomEnd).background(p.row,CircleShape)) { Glyph("star-fill",p.cobalt,12) }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(c.name,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    Text(caption,color=p.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    if(suffix != null) Text("Phone ends in $suffix",color=p.muted,fontSize=11.sp)
+                                }
+                            }
+                            val hasPhone = entry.phones.any { Contact(phone=it).dialDigits()!=null }
+                            IconTap("phone","Open dialer for ${c.name}",p.ink,enabled=hasPhone) { startCommunication(entry,false) }
+                            IconTap("message","Draft message for ${c.name}",p.ink,enabled=hasPhone) { startCommunication(entry,true) }
+                        }
+                        HorizontalDivider(Modifier.padding(start=59.dp,end=18.dp),color=p.rule)
+                    }
+                }
+            }
+            val firstVisible = lazyState.firstVisibleItemIndex
+            if (sections.isNotEmpty()) {
+                // Reserve rail for the list; header controls remain unobstructed.
+                val topVisible = lazyState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 1 }
+                val start = if (firstVisible == 0) (topVisible?.offset ?: Int.MAX_VALUE) else 0
+                if (start != Int.MAX_VALUE) BoxWithConstraints(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(19.dp).padding(end=3.dp)) {
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val railTop = with(density) { start.coerceAtLeast(0).toDp() }.coerceAtMost(maxHeight)
+                    if(maxHeight - railTop > 88.dp) Column(Modifier.padding(top=railTop).heightIn(max=maxHeight-railTop)
+                        .clip(RoundedCornerShape(9.dp)).background(p.rail).verticalScroll(rememberScrollState()).padding(vertical=4.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally) {
+                        Text("•",fontSize=12.sp,color=p.muted)
+                        (('A'..'Z').map(Char::toString) + "#").forEach { letter ->
+                            Text(letter,color=if(mainItemIndices.containsKey(letter)) p.cobalt else p.muted.copy(alpha=.7f),
+                                fontSize=10.sp,lineHeight=12.sp,modifier=Modifier.width(18.dp).heightIn(min=12.dp)
+                                    .clickable(enabled=mainItemIndices.containsKey(letter)) {
+                                        mainItemIndices[letter]?.let { index -> scope.launch { lazyState.scrollToItem(index) } }
+                                    },textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color=p.rule)
+        Row(Modifier.fillMaxWidth().background(p.canvas).padding(top=5.dp,bottom=5.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+            listOf("Favorites" to "star", "Contacts" to "contacts", "Groups" to "groups", "Fix & Manage" to "manage", "Settings" to "settings")
+                .forEach { (title,icon) ->
+                    val active = title == "Favorites" && stars || title == "Contacts" && !stars
+                    Column(Modifier.weight(1f).testTag("nav-" + title).heightIn(min=48.dp).clickable {
+                        when(title) {
+                            "Favorites" -> { updateStars(true);label=null;scope.launch { lazyState.scrollToItem(0) } }
+                            "Contacts" -> { updateStars(false);label=null;scope.launch { lazyState.scrollToItem(0) } }
+                            "Groups" -> sheet="groups"
+                            "Fix & Manage" -> sheet="manage"
+                            else -> sheet="settings"
+                        }
+                    }.padding(horizontal=2.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                        Glyph(if(title=="Contacts" && active) "contacts-filled" else icon,if(active) p.cobalt else p.muted,24)
+                        Spacer(Modifier.height(3.dp))
+                        Text(title,fontSize=10.sp,color=if(active) p.cobalt else p.muted,
+                            textAlign=androidx.compose.ui.text.style.TextAlign.Center,maxLines=2)
+                    }
+                }
+        }
+    }
+    val currentSheet = sheet
+    if(currentSheet != null) TactileSheet(
+        title=when(currentSheet) { "card" -> "My Card"; "connect" -> "Device contacts"; "add" -> "Add contact"; "filter" -> "Sort and filter"; "manage" -> "Fix & Manage"; "groups" -> "Groups"; "settings" -> "Settings"; else -> "Contacts" },
+        p=p,close={sheet=null}
+    ) {
+        when(currentSheet) {
+            "connect" -> {
+                Text("Allow Grapsee Contacts to show the contacts stored on your device. They remain separate from your private Grapsee address book. Nothing is imported, edited or uploaded automatically.",color=p.muted,fontSize=14.sp)
+                SheetRow("contacts","Connect device contacts","Android asks for permission.",p) {
+                    if (device.hasPermission()) { device.connect();label=null;updateStars(false);sheet=null }
+                    else grant.launch(Manifest.permission.READ_CONTACTS)
+                }
+                SheetRow("settings","App permission settings","Manage access if it was previously denied.",p) { openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",ctx.packageName,null))) }
+            }
+            "card" -> {
+                Text("Choose your own contact. No phone number or profile is guessed.",fontSize=13.sp,color=p.muted)
+                if(card != null) SheetRow("person",card.person.name,"Open My Card",p) { sheet=null;open(card) }
+                if(card != null) SheetRow("close","Clear My Card","Does not delete any contact.",p) { device.setCard(null);sheet=null }
+                if(ordered.isEmpty()) SheetRow("plus","Add person","Create your contact first.",p) { sheet=null;add() }
+                if (ordered.isNotEmpty()) OutlinedTextField(cardQuery,{ cardQuery=it },label={ Text("Find your contact") },singleLine=true,modifier=Modifier.fillMaxWidth())
+                val candidates = ordered.filter { it.person.name.contains(cardQuery.trim(),ignoreCase=true) }
+                candidates.take(40).forEach { entry -> SheetRow("person",entry.person.name,"Use as My Card",p) { device.setCard(entry.person.id);cardQuery="";sheet=null } }
+                if(candidates.size>40) Text("Type a name to narrow the list.",fontSize=12.sp,color=p.muted)
+            }
+            "add" -> {
+                SheetRow("contacts","Add to device contacts","Opens your device’s contact editor. You choose where to save.",p) {
+                    sheet=null;openIntent(Intent(Intent.ACTION_INSERT).setType(ContactsContract.Contacts.CONTENT_TYPE))
+                }
+                SheetRow("plus","Add to private Grapsee address book","Stays in Grapsee Contacts.",p) {
+                    sheet=null;device.disconnect();label=null;updateStars(false);addLocal()
+                }
+            }
+            "filter" -> {
+                SheetRow("sliders",if(nameSort) "Sort A to Z" else "Sort Z to A","Change alphabetical order.",p) { nameSort=!nameSort;sheet=null }
+                SheetRow("groups","Filter groups","Show a selected label.",p) { sheet="groups" }
+                SheetRow("contacts","All contacts","Clear filters.",p) { label=null;updateStars(false);updateQuery("");sheet=null }
+            }
+            "groups" -> {
+                Text(if(device.enabled) "Labels on your device" else "Private contacts are unlabeled in this version.",fontSize=13.sp,color=p.muted)
+                (allGroups + "Unlabeled").forEach { g -> SheetRow("groups",g,"${all.count { if(g=="Unlabeled") it.groups.isEmpty() else g in it.groups }} contacts",p) { label=g;updateStars(false);sheet=null } }
+                SheetRow("contacts","All contacts","Remove group filter.",p) { label=null;updateStars(false);sheet=null }
+            }
+            else -> {
+                Text(if(device.enabled) "Showing contacts from your device." else "Showing your private Grapsee address book.",color=p.muted,fontSize=13.sp)
+                SheetRow("contacts",if(device.enabled) "Use private address book" else "Connect device contacts",
+                    if(device.enabled) "Disconnect device access in Grapsee." else "Optional, read-only access.",p,::chooseSource)
+                if(device.enabled) SheetRow("settings","Refresh device contacts","Reload the current device directory.",p) { device.reload();sheet=null }
+                SheetRow("person","My Card","Choose your own contact.",p) { sheet="card" }
+                SheetRow("plus","Add person","Create a contact.",p) { sheet=null;add() }
+                if(currentSheet=="menu") SheetRow("groups","Groups","Browse contact labels.",p) { sheet="groups" }
+                if(currentSheet=="manage" && device.enabled) SheetRow("contacts","Open device contacts","Edit or manage contacts in the system app with your confirmation.",p) {
+                    sheet=null;openIntent(Intent(Intent.ACTION_VIEW,ContactsContract.Contacts.CONTENT_URI))
+                }
+                SheetRow("settings","App permission settings","Manage system access.",p) { openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",ctx.packageName,null))) }
+            }
+        }
+    }
+    numberAction?.let { (entry,message) ->
+        TactileSheet(if(message) "Choose a number to message" else "Choose a number to dial",p,{numberAction=null}) {
+            entry.phones.filter { Contact(phone=it).dialDigits()!=null }.forEach { phone ->
+                SheetRow(if(message) "message" else "phone",phone,"Open the system app",p) { numberAction=null;callOrMessage(phone,message) }
+            }
+        }
+    }
+}
+
+@Composable internal fun TactileSheet(title:String,p:HomeColors,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Column(Modifier.padding(16.dp).widthIn(max=500.dp).fillMaxWidth().heightIn(max=610.dp)
+            .shadow(9.dp,RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(p.card)
+            .border(1.dp,p.rule,RoundedCornerShape(22.dp)).padding(18.dp)) {
+            Text(title,color=p.ink,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp),content=content)
+            Spacer(Modifier.height(12.dp)); HorizontalDivider(color=p.rule)
+            TextButton(onClick=close,modifier=Modifier.align(Alignment.End)) { Text("Close",color=p.cobalt) }
+        }
+    }
+}
+@Composable private fun SheetRow(icon:String,title:String,subtitle:String,p:HomeColors,action:()->Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(p.row)
+        .border(1.dp,p.rule,RoundedCornerShape(13.dp)).clickable(onClick=action).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(p.pill),contentAlignment=Alignment.Center) { Glyph(icon,p.cobalt,20) }
+        Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)) { Text(title,color=p.ink,fontSize=14.sp,fontWeight=FontWeight.Medium);Text(subtitle,color=p.muted,fontSize=12.sp) }
+        Glyph("chevron",p.muted,16)
+    }
+}
+@Composable private fun HomeAvatar(entry:Entry,p:HomeColors,size:Int) {
+    val ctx=LocalContext.current
+    val photo=entry.system?.photo
+    val image by produceState<ImageBitmap?>(null,photo) {
+        value=null
+        if(photo!=null) value=withContext(Dispatchers.IO) {
+            try {
+                val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                ctx.contentResolver.openInputStream(photo)?.use { BitmapFactory.decodeStream(it,null,opts) }
+                if(opts.outWidth<=0 || opts.outHeight<=0) null else {
+                    val sample=(maxOf(opts.outWidth,opts.outHeight)/128).coerceAtLeast(1)
+                    ctx.contentResolver.openInputStream(photo)?.use { BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{inSampleSize=sample}) }?.asImageBitmap()
+                }
+            } catch (_:Exception) { null }
+        }
+    }
+    val initials=entry.person.name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2).joinToString("") { String(Character.toChars(it.codePointAt(0))).uppercase(Locale.ROOT) }
+    val choices=listOf(Color(0xffd6e5f5) to Color(0xff284c75),Color(0xfff8e4b8) to Color(0xff805d26),Color(0xffd2ead9) to Color(0xff246345),Color(0xffeadcf0) to Color(0xff694984))
+    val pair=choices[Math.floorMod(entry.person.id.hashCode(),choices.size)]
+    Box(Modifier.size(size.dp).clip(CircleShape).background(if (isSystemInDarkTheme()) p.pill else pair.first),contentAlignment=Alignment.Center) {
+        image?.let { Image(it,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Crop) }
+            ?: Text(initials,fontSize=(size*.42f).sp,color=if(isSystemInDarkTheme()) p.cobalt else pair.second,fontWeight=FontWeight.Medium,maxLines=1)
+    }
+}
+@Composable private fun IconTap(icon:String,label:String,color:Color,enabled:Boolean=true,action:()->Unit) {
+    Box(Modifier.size(width=48.dp,height=48.dp).semantics { contentDescription=label }.clip(RoundedCornerShape(10.dp)).clickable(enabled=enabled,onClick=action),
+        contentAlignment=Alignment.Center) { Glyph(icon,if(enabled) color else color.copy(alpha=.28f),24) }
+}
+
+/** Native resolution-independent strokes, measured around the reference's 24-unit outlines. */
+@Composable internal fun Glyph(name:String,color:Color,size:Int) {
+    Canvas(Modifier.size(size.dp)) {
+        val factor=this.size.width/24f
+        withTransform({scale(factor,factor,pivot=androidx.compose.ui.geometry.Offset.Zero)}) {
+            fun line(a:Float,b:Float,c:Float,d:Float) = drawLine(color,androidx.compose.ui.geometry.Offset(a,b),androidx.compose.ui.geometry.Offset(c,d),1.6f,StrokeCap.Round)
+            fun circle(x:Float,y:Float,r:Float,fill:Boolean=false)=drawCircle(color,r,androidx.compose.ui.geometry.Offset(x,y),style=if(fill) androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
+            fun path(fill:Boolean=false,block:Path.()->Unit) {
+                drawPath(Path().apply(block),color,style=if(fill) androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f,cap=StrokeCap.Round,join=StrokeJoin.Round))
+            }
+            fun rect(x:Float,y:Float,w:Float,h:Float,r:Float,fill:Boolean=false) = drawRoundRect(color,androidx.compose.ui.geometry.Offset(x,y),androidx.compose.ui.geometry.Size(w,h),androidx.compose.ui.geometry.CornerRadius(r,r),style=if(fill) androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
+            when(name) {
+                "plus" -> {line(12f,4f,12f,20f);line(4f,12f,20f,12f)}
+                "menu" -> {listOf(6f,12f,18f).forEach{line(3f,it,21f,it)}}
+                "close" -> {line(6f,6f,18f,18f);line(18f,6f,6f,18f)}
+                "search" -> {circle(10f,10f,6.7f);line(15f,15f,21f,21f)}
+                "chevron" -> path { moveTo(9f,5f);lineTo(16f,12f);lineTo(9f,19f) }
+                "mic" -> { rect(9f,2f,6f,13f,3f);path{moveTo(5f,10f);cubicTo(5f,20f,19f,20f,19f,10f)};line(12f,18f,12f,22f);line(8f,22f,16f,22f) }
+                "sliders" -> { listOf(5f,12f,19f).forEachIndexed { i,y -> val x=if(i==1)8f else 15f;line(2f,y,x-2f,y);line(x+2f,y,22f,y);circle(x,y,2.2f)} }
+                "star","star-fill" -> path(name=="star-fill"){ moveTo(12f,2f);lineTo(15f,9f);lineTo(23f,9.5f);lineTo(17f,14.5f);lineTo(19f,22f);lineTo(12f,17.6f);lineTo(5f,22f);lineTo(7f,14.5f);lineTo(1f,9.5f);lineTo(9f,9f);close() }
+                "phone" -> path{moveTo(6f,3f);cubicTo(4f,2f,2f,5f,3f,8f);cubicTo(5f,15f,9f,19f,16f,21f);cubicTo(19f,22f,22f,19f,21f,17f);lineTo(17f,14f);cubicTo(16f,13f,14f,16f,13f,15f);cubicTo(10f,13f,8f,10f,9f,9f);lineTo(11f,7f);lineTo(8f,3f);close()}
+                "message" -> path{moveTo(7f,18f);lineTo(3f,22f);lineTo(4f,16f);cubicTo(-2f,9f,4f,3f,12f,3f);cubicTo(26f,3f,26f,20f,12f,20f);cubicTo(10f,20f,9f,20f,7f,18f);close()}
+                "person" -> {circle(12f,7f,4f);path{moveTo(3f,22f);cubicTo(3f,11f,21f,11f,21f,22f);close()}}
+                "groups" -> {circle(8f,7f,3.5f);circle(17f,8f,3f);path{moveTo(1f,21f);cubicTo(1f,11f,15f,11f,15f,21f);close()};path{moveTo(15f,14f);cubicTo(21f,14f,23f,18f,23f,21f);lineTo(15f,21f)}}
+                "contacts","contacts-filled" -> {
+                    rect(5f,2f,16f,20f,2.5f,name=="contacts-filled")
+                    listOf(6f,12f,18f).forEach{line(2f,it,8f,it)}
+                    val fg=if(name=="contacts-filled")Color.White else color
+                    drawCircle(fg,3f,androidx.compose.ui.geometry.Offset(13f,8f),style=if(name=="contacts-filled") androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
+                    drawPath(Path().apply{moveTo(8f,18f);cubicTo(8f,12f,18f,12f,18f,18f);close()},fg,style=if(name=="contacts-filled") androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
+                }
+                "manage" -> {rect(2f,7f,20f,15f,2f);path{moveTo(8f,7f);lineTo(8f,3f);lineTo(16f,3f);lineTo(16f,7f)};path{moveTo(7f,18f);lineTo(11f,14f);cubicTo(10f,10f,15f,8f,17f,10f);lineTo(14f,13f);lineTo(17f,15f);cubicTo(16f,18f,13f,17f,12f,17f);lineTo(9f,21f)}}
+                "settings" -> {circle(12f,12f,3.3f);path{ for(i in 0..31){val a=i*Math.PI/16;val r=if(i%4==0||i%4==3)10f else 8f;val x=12f+(kotlin.math.cos(a)*r).toFloat();val y=12f+(kotlin.math.sin(a)*r).toFloat();if(i==0)moveTo(x,y)else lineTo(x,y)};close()}}
+            }
+        }
+    }
+}

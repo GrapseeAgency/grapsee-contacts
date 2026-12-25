@@ -4,7 +4,7 @@ Use an empty emulator or simulator with invented contacts. Do not import a real 
 
 | Step | Expected |
 | --- | --- |
-| Open offline on a new installation | Empty People list, Add person, no contacts/network permission request |
+| Open offline on a new installation | Empty Contacts list, Add person, no permission request until explicit action |
 | Add “Élodie Ray”, organization “Paper Lab”, email `editor@example.invalid`, phone `+1 (202) 555-0142` | Save opens one contact; title and optional fields are readable |
 | Mark as favorite, return, choose Favorites | The saved person appears without a duplicate |
 | Search “elodie”, “paper”, “5550142” | The same person appears for each |
@@ -16,7 +16,7 @@ Use an empty emulator or simulator with invented contacts. Do not import a real 
 | Use large text, dark appearance, rotation and screen reader | Rows stay navigable, names/actions read in order; log native observations |
 | Review a simulated missing/corrupted/unsupported store | Missing initializes empty; corrupt/unrecognized data does not silently reset |
 
-Android dial handoff should open a device-controlled dialer, not initiate a call. On iOS the platform controls telephone link behavior and user confirmation. For release, verify URL construction/acceptance using an intercepted handler or simulator; no real call or message is needed. A simulator without a handler is a valid negative check, not evidence of a working device handoff.
+With a clean synthetic emulator address book only, verify Connect denial, grant, source selection, revocation and disconnect; local entries stay unchanged. Do not use personal contacts, microphone recording or real communication in tests. Android dial handoff should open a device-controlled dialer, not initiate a call. On iOS the platform controls telephone link behavior and user confirmation. For release, verify URL construction/acceptance using an intercepted handler or simulator; no real call or message is needed. A simulator without a handler is a valid negative check, not evidence of a working device handoff.
 
 ## Review the same-label cue at large text
 

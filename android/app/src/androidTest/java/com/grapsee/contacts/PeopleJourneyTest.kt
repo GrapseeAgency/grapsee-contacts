@@ -18,8 +18,8 @@ class PeopleJourneyTest {
     @Test
     fun createFavoriteFindEditThenDelete() {
         val name = "Fixture Rowan " + System.nanoTime()
-        await("Add person")
-        ui.onNodeWithText("Add person").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Add person").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("Add person").performClick()
         ui.onNodeWithText("Name").performTextInput(name)
         ui.onNodeWithText("Organization").performTextInput("Example Studio")
         ui.onNodeWithText("Save").performClick()
@@ -27,8 +27,9 @@ class PeopleJourneyTest {
         ui.onNodeWithText("Add to favorites").performClick()
         await("Favorited")
         ui.onNodeWithText("People").performClick()
-        ui.onNodeWithText("Favorites").performClick()
-        ui.onNodeWithText("Search contacts").performTextInput(name)
+        ui.onNodeWithTag("filter-Favorites").performClick()
+        ui.onNodeWithContentDescription("Search contacts").performTextInput(name)
+        ui.onNodeWithTag("contacts-list").performScrollToNode(hasText(name) and !hasSetTextAction())
         ui.onNode(hasText(name) and !hasSetTextAction()).performClick()
         ui.onNodeWithText("Edit").performClick()
         ui.onNodeWithText("Organization").performTextReplacement("Example Desk")
@@ -51,26 +52,27 @@ class PeopleJourneyTest {
         val secondCue = "$name, Paper Lab, Phone ends in 0 1 4 3"
 
         fun add(number: String) {
-            await("Add person")
-            ui.onNodeWithText("Add person").performClick()
+            ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Add person").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("Add person").performClick()
             ui.onNodeWithText("Name").performTextInput(name)
             ui.onNodeWithText("Organization").performTextInput("Paper Lab")
             ui.onNodeWithText("Phone").performTextInput(number)
             ui.onNodeWithText("Save").performClick()
             await(number)
             ui.onNodeWithText("People").performClick()
-            await("Search contacts")
+            ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Search contacts").fetchSemanticsNodes().isNotEmpty() }
         }
 
         fun removeSelected() {
             ui.onNodeWithText("Delete contact").performScrollTo().performClick()
             ui.onNodeWithText("Delete", substring = false).performClick()
-            await("Search contacts")
+            ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Search contacts").fetchSemanticsNodes().isNotEmpty() }
         }
 
         add(firstNumber)
         ui.onNodeWithContentDescription(firstCue).assertDoesNotExist()
         add(secondNumber)
+        ui.onNodeWithTag("contacts-list").performScrollToNode(hasContentDescription(firstCue))
         ui.onNode(hasText(name) and hasContentDescription(firstCue) and hasClickAction()).assertExists()
         ui.onNodeWithText(firstNumber).assertDoesNotExist()
         ui.onNodeWithText(secondNumber).assertDoesNotExist()
