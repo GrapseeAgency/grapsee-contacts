@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -50,6 +51,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
@@ -60,6 +64,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.heading
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,8 +78,8 @@ internal data class HomeColors(val canvas: Color, val row: Color, val card: Colo
 @Composable internal fun homeColors(): HomeColors =
     if (contactsDarkTheme()) HomeColors(Color(0xff17191d),Color(0xff1e2025),Color(0xff25282e),Color(0xff40434a),
         Color(0xfff0f2f6),Color(0xffb4bdcb),Color(0xff8db4ff),Color(0xff243958),Color(0xff22262c),Color(0xff21242a))
-    else HomeColors(Color(0xfffaf9f5),Color(0xfffdfcf8),Color(0xfffbf4ea),Color(0xffd8d5ce),
-        Color(0xff171b22),Color(0xff5d626a),Color(0xff245abb),Color(0xffdfe7f9),Color(0xfff1eee8),Color(0xfff8f5ee))
+    else HomeColors(Color(0xfff9f8f4),Color(0xfffdfcf8),Color(0xfffbf4ea),Color(0xffd9d6cf),
+        Color(0xff171b22),Color(0xff5d626a),Color(0xff215dd5),Color(0xffdfe7f9),Color(0xfff1eee8),Color(0xfff8f5ef))
 
 internal data class Entry(val person: Contact, val system: DevicePerson? = null, val localGroups: Set<String> = emptySet()) {
     val groups get() = system?.groups ?: localGroups
@@ -184,18 +191,24 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                                 if (card != null) HomeAvatar(card,p,30) else Glyph("person",p.muted,24)
                             }
                             Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Contacts",fontSize = 20.sp,fontWeight = FontWeight.SemiBold,color = p.ink)
-                                Text("${all.size} ${if (all.size == 1) "contact" else "contacts"} • ${if(device.enabled)"Device"else"Private"}",fontSize = 12.sp,color = p.muted)
+                            Column(Modifier.weight(1f).heightIn(min=48.dp).clickable{navigate("sources")}.semantics{
+                                contentDescription="Contacts, ${all.size} contacts, ${if(device.enabled)"device directory"else"private address book"}. Open Contact Sources & Access"
+                            },verticalArrangement=Arrangement.Center) {
+                                Text("Contacts",fontSize=20.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+                                Row(verticalAlignment=Alignment.CenterVertically){
+                                    Text("${all.size} ${if(all.size==1)"contact"else"contacts"} • ${if(device.enabled)"Device"else"Private"}",Modifier.weight(1f,fill=false),fontSize=12.sp,color=p.muted)
+                                    Spacer(Modifier.width(3.dp));Glyph("chevron",p.muted,10)
+                                }
                             }
                             IconTap("plus","Add person",p.ink,action=::add)
                             IconTap("menu","Account and settings menu",p.ink) { navigate("account") }
                         }
                         Spacer(Modifier.height(13.dp))
-                        Row(Modifier.padding(horizontal = 15.dp).fillMaxWidth().heightIn(min = 42.dp)
-                            .shadow(1.dp,RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp)).background(p.row)
-                            .border(1.dp,p.rule,RoundedCornerShape(8.dp)).padding(start = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.padding(horizontal=15.dp).fillMaxWidth().heightIn(min=48.dp),contentAlignment=Alignment.Center){
+                            val fieldInset=if(androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.15f)4.dp else 0.dp
+                            Box(Modifier.matchParentSize().padding(vertical=fieldInset).shadow(1.dp,RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(8.dp)).background(p.row).border(.7.dp,p.rule,RoundedCornerShape(8.dp)))
+                            Row(Modifier.fillMaxWidth().padding(start=10.dp),verticalAlignment=Alignment.CenterVertically){
                             Glyph("search",p.muted,20)
                             Spacer(Modifier.width(8.dp))
                             BasicTextField(query,updateQuery,singleLine = true,
@@ -209,12 +222,13 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                                         inner()
                                     }
                                 })
-                            if (query.isNotEmpty()) IconTap("close","Clear search",p.muted) { updateQuery("") }
+                            if (query.isNotEmpty()) IconTap("close","Clear search",p.muted,glyphSize=18) { updateQuery("") }
                             IconTap("mic",if (voice.listening) "Stop voice search" else "Voice search",
-                                if (voice.listening) p.cobalt else p.muted,action=voice.startOrStop)
-                            IconTap("sliders","Sort and filter",p.muted) { filterPage=true }
+                                if (voice.listening) p.cobalt else p.muted,glyphSize=19,action=voice.startOrStop)
+                            IconTap("sliders","Sort and filter",p.muted,glyphSize=19) { filterPage=true }
+                            }
                         }
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(10.dp))
                         LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             val chips = listOf(GROUP_ALL to all.size, GROUP_FAVORITES to favorites.size) +
                                 groupKeys.map { key -> key to groupMembers(all,key,metadata::groups).size } +
@@ -265,19 +279,27 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                         }
                         Spacer(Modifier.height(6.dp))
                         if (favorites.isEmpty()) Text("Star a contact to keep them close.",fontSize = 12.sp,color = p.muted,modifier = Modifier.padding(horizontal = 15.dp,vertical = 12.dp))
-                        else if (query.isBlank() && !stars && label == null) LazyRow(contentPadding = PaddingValues(horizontal = 15.dp),horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            items(favorites.take(6),key = { "fav:" + it.person.id }) { entry ->
-                                Column(Modifier.width(53.dp).semantics{contentDescription=personActionName(entry,cues[entry.person.id])}.clickable { open(entry) },horizontalAlignment = Alignment.CenterHorizontally) {
-                                    HomeAvatar(entry,p,49)
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(entry.person.name,fontSize = 12.sp,lineHeight = 14.sp,color = p.ink,maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        else if (query.isBlank() && !stars && label == null) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val standard=maxWidth>=340.dp&&androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.2f
+                            val cell=if(standard)((maxWidth-65.dp)/6).coerceIn(44.dp,60.dp)else 62.dp
+                            val avatarSize=if(standard)(cell.value.toInt()-1).coerceIn(40,49)else 49
+                            LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                                items(favorites.take(6),key={"fav:"+it.person.id}){entry->
+                                    Column(Modifier.width(cell).heightIn(min=48.dp).semantics{contentDescription=personActionName(entry,cues[entry.person.id])}.clickable{open(entry)},
+                                        horizontalAlignment=Alignment.CenterHorizontally){
+                                        Box{HomeAvatar(entry,p,avatarSize);Box(Modifier.align(Alignment.BottomEnd).background(p.row,CircleShape)){Glyph("star-fill",if(contactsDarkTheme())Color(0xfff0c78a)else Color(0xffdca342),12)}}
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(entry.person.name,fontSize=12.sp,lineHeight=14.sp,color=p.ink,maxLines=if(standard)2 else 4,
+                                            overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                                    }
                                 }
                             }
                         }
                         }
                         Spacer(Modifier.height(15.dp))
-                        if (!device.enabled) {
+                        // The reference directory has no persistent extra banner. Keep the explicit Connect action at first run,
+                        // and always expose source controls through the Home count and Account & Settings.
+                        if (!device.enabled && all.isEmpty()) {
                             Row(Modifier.padding(horizontal=15.dp).fillMaxWidth().clip(RoundedCornerShape(9.dp))
                                 .border(1.dp,p.rule,RoundedCornerShape(9.dp)).clickable { navigate("sources") }.padding(9.dp),
                                 verticalAlignment=Alignment.CenterVertically) {
@@ -330,10 +352,10 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                                 }
                             }
                             val hasPhone = entry.phones.any { Contact(phone=it).dialDigits()!=null }
-                            IconTap("phone","Open dialer for "+personActionName(entry,cue),p.ink,enabled=hasPhone) { startCommunication(entry,false) }
-                            IconTap("message","Draft message for "+personActionName(entry,cue),p.ink,enabled=hasPhone) { startCommunication(entry,true) }
+                            IconTap("phone","Open dialer for "+personActionName(entry,cue),p.ink,enabled=hasPhone,glyphSize=19) { startCommunication(entry,false) }
+                            IconTap("message","Draft message for "+personActionName(entry,cue),p.ink,enabled=hasPhone,glyphSize=19) { startCommunication(entry,true) }
                         }
-                        HorizontalDivider(Modifier.padding(start=59.dp,end=18.dp),color=p.rule)
+                        HorizontalDivider(Modifier.padding(start=59.dp,end=18.dp),thickness=.65.dp,color=p.rule)
                     }
                 }
             }
@@ -360,26 +382,14 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 }
             }
         }
-        HorizontalDivider(color=p.rule)
-        Row(Modifier.fillMaxWidth().background(p.canvas).padding(top=5.dp,bottom=5.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
-            listOf("Favorites" to "star", "Contacts" to "contacts", "Groups" to "groups", "Fix & Manage" to "manage", "Settings" to "settings")
-                .forEach { (title,icon) ->
-                    val active = title == "Favorites" && stars || title == "Contacts" && !stars
-                    Column(Modifier.weight(1f).testTag("nav-" + title).heightIn(min=48.dp).clickable {
-                        when(title) {
-                            "Favorites" -> { navigate("favorites") }
-                            "Contacts" -> { updateStars(false);updateQuery("");label=null;scope.launch { lazyState.scrollToItem(0) } }
-                            "Groups" -> navigate("groups")
-                            "Fix & Manage" -> navigate("manage")
-                            else -> navigate("account")
-                        }
-                    }.padding(horizontal=2.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                        Glyph(if(title=="Contacts" && active) "contacts-filled" else icon,if(active) p.cobalt else p.muted,24)
-                        Spacer(Modifier.height(3.dp))
-                        Text(title,fontSize=10.sp,color=if(active) p.cobalt else p.muted,
-                            textAlign=androidx.compose.ui.text.style.TextAlign.Center,maxLines=2)
-                    }
-                }
+        ContactsNavigation(p,if(stars)"favorites"else"list"){key->
+            when(key){
+                "favorites"->navigate("favorites")
+                "list"->{updateStars(false);updateQuery("");label=null;scope.launch{lazyState.scrollToItem(0)}}
+                "groups"->navigate("groups")
+                "manage"->navigate("manage")
+                else->navigate("account")
+            }
         }
     }
     if(sheet=="add")TactileSheet("Add contact",p,{sheet=null}) {
@@ -407,15 +417,22 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
 }
 
 @Composable internal fun TactileSheet(title:String,p:HomeColors,close:()->Unit,content:@Composable ColumnScope.()->Unit) {
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Column(Modifier.padding(16.dp).widthIn(max=500.dp).fillMaxWidth().heightIn(max=610.dp)
-            .shadow(9.dp,RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(p.card)
-            .border(1.dp,p.rule,RoundedCornerShape(22.dp)).padding(18.dp)) {
-            Text(title,color=p.ink,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
-            Spacer(Modifier.height(10.dp))
-            Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp),content=content)
-            Spacer(Modifier.height(12.dp)); HorizontalDivider(color=p.rule)
-            TextButton(onClick=close,modifier=Modifier.align(Alignment.End)) { Text("Close",color=p.cobalt) }
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        val window=(LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect{window?.setDimAmount(0f)}
+        val dark=contactsDarkTheme()
+        val scrim=if(dark)Color(0x80121922)else Color(0x66201c18)
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+            Box(Modifier.matchParentSize().background(scrim).pointerInput(close){detectTapGestures(onTap={close()})})
+            Column(Modifier.safeDrawingPadding().padding(16.dp).widthIn(max=500.dp).fillMaxWidth().heightIn(max=610.dp)
+                .shadow(9.dp,RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(if(dark)p.card else p.row)
+                .border(.7.dp,p.rule,RoundedCornerShape(22.dp)).pointerInput(Unit){detectTapGestures(onTap={})}.padding(18.dp)) {
+                Text(title,Modifier.semantics{heading()},color=p.ink,fontSize=19.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp),content=content)
+                Spacer(Modifier.height(12.dp));HorizontalDivider(thickness=.65.dp,color=p.rule)
+                TextButton(onClick=close,modifier=Modifier.align(Alignment.End).heightIn(min=48.dp)){Text("Close",color=p.cobalt)}
+            }
         }
     }
 }
@@ -451,9 +468,30 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
             ?: Text(initials,fontSize=(size*.42f).sp,color=if(contactsDarkTheme()) p.cobalt else pair.second,fontWeight=FontWeight.Medium,maxLines=1)
     }
 }
-@Composable internal fun IconTap(icon:String,label:String,color:Color,enabled:Boolean=true,action:()->Unit) {
+@Composable internal fun ContactsNavigation(p:HomeColors,activeKey:String,onClick:(String)->Unit){
+    HorizontalDivider(thickness=.65.dp,color=p.rule)
+    val tabs=listOf(Triple("Favorites","star","favorites"),Triple("Contacts","contacts","list"),Triple("Groups","groups","groups"),Triple("Fix & Manage","manage","manage"),Triple("Settings","settings","settings"))
+    BoxWithConstraints(Modifier.fillMaxWidth().background(p.canvas)){
+        val scrollable=maxWidth<340.dp||androidx.compose.ui.platform.LocalDensity.current.fontScale>1.25f
+        Row(Modifier.fillMaxWidth().then(if(scrollable)Modifier.horizontalScroll(rememberScrollState())else Modifier).padding(vertical=5.dp),
+            horizontalArrangement=Arrangement.SpaceEvenly){
+            tabs.forEach{(title,icon,key)->
+                val active=activeKey==key
+                Column((if(scrollable)Modifier.widthIn(min=84.dp)else Modifier.weight(1f)).testTag("nav-"+title).heightIn(min=48.dp)
+                    .semantics{selected=active}.clickable(role=Role.Tab){onClick(key)}.padding(horizontal=if(scrollable)8.dp else 2.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                    Glyph(navGlyph(icon,active),if(active)p.cobalt else p.muted,22)
+                    Spacer(Modifier.height(3.dp));Text(title,fontSize=10.sp,color=if(active)p.cobalt else p.muted,
+                        textAlign=androidx.compose.ui.text.style.TextAlign.Center,maxLines=if(scrollable)4 else 2)
+                }
+            }
+        }
+    }
+}
+internal fun navGlyph(icon:String,active:Boolean)=if(!active)icon else when(icon){"contacts"->"contacts-filled";"star"->"star-fill";"groups"->"groups-filled";"manage"->"manage-filled";else->icon}
+@Composable internal fun IconTap(icon:String,label:String,color:Color,enabled:Boolean=true,glyphSize:Int=21,action:()->Unit) {
     Box(Modifier.size(width=48.dp,height=48.dp).semantics { contentDescription=label }.clip(RoundedCornerShape(10.dp)).clickable(enabled=enabled,onClick=action),
-        contentAlignment=Alignment.Center) { Glyph(icon,if(enabled) color else color.copy(alpha=.28f),24) }
+        contentAlignment=Alignment.Center) { Glyph(icon,if(enabled) color else color.copy(alpha=.28f),glyphSize) }
 }
 
 /** Native resolution-independent strokes, measured around the reference's 24-unit outlines. */
@@ -490,12 +528,18 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 "trash" -> {line(3f,6f,21f,6f);path{moveTo(6f,6f);lineTo(7f,21f);lineTo(17f,21f);lineTo(18f,6f);moveTo(9f,6f);lineTo(9f,3f);lineTo(15f,3f);lineTo(15f,6f)};line(10f,9f,10f,18f);line(14f,9f,14f,18f)}
                 "refresh" -> {path{moveTo(4f,10f);cubicTo(5f,0f,18f,1f,20f,8f);lineTo(20f,3f);moveTo(20f,8f);lineTo(15f,8f);moveTo(20f,14f);cubicTo(19f,24f,6f,23f,4f,16f);lineTo(4f,21f);moveTo(4f,16f);lineTo(9f,16f)}}
                 "shield" -> {path{moveTo(12f,2f);lineTo(21f,6f);lineTo(20f,13f);cubicTo(19f,18f,15f,21f,12f,22f);cubicTo(9f,21f,5f,18f,4f,13f);lineTo(3f,6f);close()};path{moveTo(8f,12f);lineTo(11f,15f);lineTo(16f,9f)}}
-                "file","sim" -> {path{moveTo(5f,2f);lineTo(15f,2f);lineTo(20f,7f);lineTo(20f,22f);lineTo(5f,22f);close();moveTo(15f,2f);lineTo(15f,7f);lineTo(20f,7f)};if(name=="file"){line(8f,12f,17f,12f);line(8f,16f,17f,16f)}else{rect(8f,12f,9f,7f,1f);line(12f,12f,12f,19f)}}
+                "file","csv" -> {path{moveTo(5f,2f);lineTo(15f,2f);lineTo(20f,7f);lineTo(20f,22f);lineTo(5f,22f);close();moveTo(15f,2f);lineTo(15f,7f);lineTo(20f,7f)};line(8f,12f,17f,12f);line(8f,16f,17f,16f)}
+                "sim" -> {path{moveTo(7f,2f);lineTo(17f,2f);lineTo(21f,6f);lineTo(21f,22f);lineTo(3f,22f);lineTo(3f,6f);close()};rect(7f,10f,10f,8f,1f);line(12f,10f,12f,18f);line(7f,14f,17f,14f)}
+                "import-vcard","export-vcard" -> {path{moveTo(7f,2f);lineTo(15f,2f);lineTo(20f,7f);lineTo(20f,12f);moveTo(15f,2f);lineTo(15f,7f);lineTo(20f,7f);moveTo(20f,18f);lineTo(20f,22f);lineTo(7f,22f);lineTo(7f,18f);moveTo(7f,8f);lineTo(7f,2f)};if(name=="import-vcard"){line(2f,14f,15f,14f);path{moveTo(11f,10f);lineTo(15f,14f);lineTo(11f,18f)}}else{line(10f,14f,23f,14f);path{moveTo(19f,10f);lineTo(23f,14f);lineTo(19f,18f)}}}
+                "backup-history" -> {path{moveTo(7f,2f);lineTo(15f,2f);lineTo(20f,7f);lineTo(20f,22f);lineTo(13f,22f);moveTo(7f,12f);lineTo(7f,2f);moveTo(15f,2f);lineTo(15f,7f);lineTo(20f,7f)};circle(8f,17f,5f);path{moveTo(5.5f,17f);lineTo(7.3f,19f);lineTo(10.5f,15f)}}
+                "cloud-off" -> {path{moveTo(5f,18f);cubicTo(-1f,16f,2f,8f,7f,9f);cubicTo(6f,0f,20f,1f,20f,10f);cubicTo(27f,12f,23f,20f,17f,18f)};line(3f,3f,21f,21f)}
+                "palette" -> {path{moveTo(21f,10f);cubicTo(21f,3f,13f,1f,8f,3f);cubicTo(-1f,6f,1f,16f,8f,21f);cubicTo(12f,23f,15f,21f,13f,17f);cubicTo(12f,14f,21f,16f,21f,10f);close()};circle(7f,9f,1.3f,true);circle(10f,6f,1.3f,true);circle(15f,6.5f,1.3f,true);circle(18f,10f,1.3f,true)}
                 "cloud" -> {path{moveTo(5f,18f);cubicTo(-1f,16f,2f,8f,7f,9f);cubicTo(6f,0f,20f,1f,20f,10f);cubicTo(27f,12f,23f,20f,17f,18f)};line(12f,22f,12f,11f);path{moveTo(8f,15f);lineTo(12f,11f);lineTo(16f,15f)}}
                 "folder" -> path{moveTo(2f,5f);lineTo(9f,5f);lineTo(12f,8f);lineTo(22f,8f);lineTo(22f,21f);lineTo(2f,21f);close()}
                 "warning" -> {circle(12f,12f,10f);line(12f,6f,12f,13f);circle(12f,17f,1f,true)}
                 "check" -> path{moveTo(4f,12f);lineTo(9f,17f);lineTo(21f,5f)}
-                "merge","reorder" -> {path{moveTo(3f,5f);lineTo(12f,5f);lineTo(20f,12f);moveTo(15f,7f);lineTo(20f,12f);lineTo(15f,17f);moveTo(3f,19f);lineTo(12f,19f);lineTo(15f,16f)}}
+                "merge" -> {circle(6.5f,7f,3f);circle(15.5f,7f,3f);path{moveTo(1f,20f);cubicTo(1f,12f,11f,12f,12f,20f);close();moveTo(13f,14f);cubicTo(18f,11f,22f,14f,22f,18f)};line(18.5f,17f,18.5f,23f);line(15.5f,20f,21.5f,20f)}
+                "reorder" -> {line(2f,6f,20f,6f);path{moveTo(16f,2f);lineTo(20f,6f);lineTo(16f,10f)};line(20f,16f,2f,16f);path{moveTo(6f,12f);lineTo(2f,16f);lineTo(6f,20f);moveTo(13f,22f);lineTo(14f,18f);lineTo(20f,12f)}}
                 "home" -> path{moveTo(2f,11f);lineTo(12f,2f);lineTo(22f,11f);moveTo(5f,9f);lineTo(5f,22f);lineTo(19f,22f);lineTo(19f,9f);moveTo(10f,22f);lineTo(10f,14f);lineTo(14f,14f);lineTo(14f,22f)}
                 "school" -> path{moveTo(1f,9f);lineTo(12f,3f);lineTo(23f,9f);lineTo(12f,15f);close();moveTo(5f,12f);lineTo(5f,19f);lineTo(12f,22f);lineTo(19f,19f);lineTo(19f,12f)}
                 "plus" -> {line(12f,4f,12f,20f);line(4f,12f,20f,12f)}
@@ -509,7 +553,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                 "phone" -> path{moveTo(6f,3f);cubicTo(4f,2f,2f,5f,3f,8f);cubicTo(5f,15f,9f,19f,16f,21f);cubicTo(19f,22f,22f,19f,21f,17f);lineTo(17f,14f);cubicTo(16f,13f,14f,16f,13f,15f);cubicTo(10f,13f,8f,10f,9f,9f);lineTo(11f,7f);lineTo(8f,3f);close()}
                 "message" -> path{moveTo(7f,18f);lineTo(3f,22f);lineTo(4f,16f);cubicTo(-2f,9f,4f,3f,12f,3f);cubicTo(26f,3f,26f,20f,12f,20f);cubicTo(10f,20f,9f,20f,7f,18f);close()}
                 "person" -> {circle(12f,7f,4f);path{moveTo(3f,22f);cubicTo(3f,11f,21f,11f,21f,22f);close()}}
-                "groups" -> {circle(8f,7f,3.5f);circle(17f,8f,3f);path{moveTo(1f,21f);cubicTo(1f,11f,15f,11f,15f,21f);close()};path{moveTo(15f,14f);cubicTo(21f,14f,23f,18f,23f,21f);lineTo(15f,21f)}}
+                "groups","groups-filled" -> {val filled=name=="groups-filled";circle(8f,7f,3.5f,filled);circle(17f,8f,3f,filled);path(filled){moveTo(1f,21f);cubicTo(1f,11f,15f,11f,15f,21f);close()};path(filled){moveTo(15f,14f);cubicTo(21f,14f,23f,18f,23f,21f);lineTo(16f,21f);close()}}
                 "contacts","contacts-filled" -> {
                     rect(5f,2f,16f,20f,2.5f,name=="contacts-filled")
                     listOf(6f,12f,18f).forEach{line(2f,it,8f,it)}
@@ -517,7 +561,7 @@ internal fun contactCaption(contact: Contact, groups: Set<String>, masked: Boole
                     drawCircle(fg,3f,androidx.compose.ui.geometry.Offset(13f,8f),style=if(name=="contacts-filled") androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
                     drawPath(Path().apply{moveTo(8f,18f);cubicTo(8f,12f,18f,12f,18f,18f);close()},fg,style=if(name=="contacts-filled") androidx.compose.ui.graphics.drawscope.Fill else Stroke(1.6f))
                 }
-                "manage" -> {rect(2f,7f,20f,15f,2f);path{moveTo(8f,7f);lineTo(8f,3f);lineTo(16f,3f);lineTo(16f,7f)};path{moveTo(7f,18f);lineTo(11f,14f);cubicTo(10f,10f,15f,8f,17f,10f);lineTo(14f,13f);lineTo(17f,15f);cubicTo(16f,18f,13f,17f,12f,17f);lineTo(9f,21f)}}
+                "manage","manage-filled" -> {val filled=name=="manage-filled";rect(2f,7f,20f,15f,2f,filled);path{moveTo(8f,7f);lineTo(8f,3f);lineTo(16f,3f);lineTo(16f,7f)};val wrench=Path().apply{moveTo(7f,18f);lineTo(11f,14f);cubicTo(10f,10f,15f,8f,17f,10f);lineTo(14f,13f);lineTo(17f,15f);cubicTo(16f,18f,13f,17f,12f,17f);lineTo(9f,21f)};drawPath(wrench,if(filled)Color.White else color,style=Stroke(1.6f,cap=StrokeCap.Round,join=StrokeJoin.Round))}
                 "settings" -> {circle(12f,12f,3.3f);path{ for(i in 0..31){val a=i*Math.PI/16;val r=if(i%4==0||i%4==3)10f else 8f;val x=12f+(kotlin.math.cos(a)*r).toFloat();val y=12f+(kotlin.math.sin(a)*r).toFloat();if(i==0)moveTo(x,y)else lineTo(x,y)};close()}}
             }
         }

@@ -272,7 +272,7 @@ private struct HomeContact: Identifiable {
   var labels: [String] { local?.labels ?? device?.labels ?? [] }
   var avatar: Data? { device?.thumbnail }
   var number: String? {
-    if let local { return local.dialDigits }
+    if let local { return local.callableNumbers.compactMap { Person(phone: $0).dialDigits }.first }
     return device?.numbers.compactMap { Person(phone: $0).dialDigits }.first
   }
   var initials: String { Person(name: name).initials }
@@ -280,14 +280,169 @@ private struct HomeContact: Identifiable {
 
 private struct HomePalette {
   let dark: Bool
-  var background: Color { dark ? Color(red: 0.086, green: 0.098, blue: 0.114) : Color(red: 0.982, green: 0.976, blue: 0.958) }
+  var background: Color { dark ? Color(red: 0.086, green: 0.098, blue: 0.114) : Color(red: 0.9765, green: 0.9725, blue: 0.9569) }
   var paper: Color { dark ? Color(red: 0.118, green: 0.13, blue: 0.15) : Color(red: 0.994, green: 0.99, blue: 0.976) }
   var card: Color { dark ? Color(red: 0.145, green: 0.157, blue: 0.184) : Color(red: 0.98, green: 0.958, blue: 0.916) }
   var line: Color { dark ? Color(red: 0.25, green: 0.263, blue: 0.29) : Color(red: 0.856, green: 0.84, blue: 0.805) }
   var ink: Color { dark ? Color(red: 0.94, green: 0.95, blue: 0.98) : Color(red: 0.071, green: 0.086, blue: 0.112) }
   var subtle: Color { dark ? Color(red: 0.69, green: 0.72, blue: 0.78) : Color(red: 0.35, green: 0.36, blue: 0.38) }
-  var blue: Color { dark ? Color(red: 0.53, green: 0.70, blue: 1) : Color(red: 0.13, green: 0.34, blue: 0.72) }
+  var blue: Color { dark ? Color(red: 0.53, green: 0.70, blue: 1) : Color(red: 0.1294, green: 0.3647, blue: 0.8353) }
   var selected: Color { dark ? Color(red: 0.16, green: 0.23, blue: 0.36) : Color(red: 0.85, green: 0.89, blue: 0.96) }
+}
+
+private struct ContactGlyph: View {
+  let name: String
+  let size: CGFloat
+  let color: Color
+
+  private var custom: Bool {
+    ["phone", "bubble.left", "person.crop.rectangle.fill", "person.2", "briefcase", "briefcase.fill", "plus", "line.3.horizontal", "magnifyingglass", "chevron.left", "chevron.right", "star", "star.fill"].contains(name)
+  }
+
+  var body: some View {
+    if custom {
+      GeometryReader { geo in
+        let scale = min(geo.size.width, geo.size.height) / 24
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+        let outline = glyphPath.applying(transform)
+        if name == "star.fill" {
+          outline.fill(color)
+        } else {
+          outline.stroke(color, style: StrokeStyle(lineWidth: max(1.3, scale * 1.65), lineCap: .round, lineJoin: .round))
+        }
+      }.frame(width: size, height: size).accessibilityHidden(true)
+    } else {
+      Image(systemName: name).font(.system(size: size, weight: .regular)).foregroundStyle(color).accessibilityHidden(true)
+    }
+  }
+
+  private var glyphPath: Path {
+    var p = Path()
+    func move(_ x: CGFloat, _ y: CGFloat) { p.move(to: CGPoint(x: x, y: y)) }
+    func line(_ x: CGFloat, _ y: CGFloat) { p.addLine(to: CGPoint(x: x, y: y)) }
+    func curve(_ x: CGFloat, _ y: CGFloat, _ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat) {
+      p.addCurve(to: CGPoint(x: x, y: y), control1: CGPoint(x: a, y: b), control2: CGPoint(x: c, y: d))
+    }
+    switch name {
+    case "plus":
+      move(12, 4); line(12, 20); move(4, 12); line(20, 12)
+    case "line.3.horizontal":
+      for y in [CGFloat(5), 12, 19] { move(2.5, y); line(21.5, y) }
+    case "magnifyingglass":
+      p.addEllipse(in: CGRect(x: 3, y: 3, width: 13.5, height: 13.5)); move(14.5, 14.5); line(21, 21)
+    case "chevron.left":
+      move(15, 4); line(7, 12); line(15, 20)
+    case "chevron.right":
+      move(9, 4); line(17, 12); line(9, 20)
+    case "bubble.left":
+      move(7.5, 19.5); line(3.8, 22); line(4.5, 17)
+      curve(2, 11.5, 2.5, 15.5, 2, 13.5)
+      curve(12, 3.5, 2, 6.7, 6.2, 3.5)
+      curve(22, 11.5, 17.8, 3.5, 22, 6.7)
+      curve(12, 19.5, 22, 16.2, 17.5, 19.5)
+      line(7.5, 19.5); p.closeSubpath()
+    case "phone":
+      move(5.2, 2.6); curve(8.3, 3.3, 6.2, 2.2, 7.1, 2.3)
+      line(10.7, 6.8); curve(10.3, 9.1, 11.4, 7.8, 11.2, 8.4)
+      line(8.7, 10.5); curve(13.6, 15.5, 9.5, 12.6, 11.4, 14.6)
+      line(15.2, 13.8); curve(17.5, 13.6, 15.9, 13.1, 16.7, 13)
+      line(21, 16.3); curve(21.7, 19.2, 22, 17, 22.2, 18.3)
+      curve(18, 21.5, 20.9, 20.7, 19.6, 21.5)
+      curve(3.2, 7, 11, 21, 3.6, 13.9)
+      curve(5.2, 2.6, 3, 5, 3.7, 3.2); p.closeSubpath()
+    case "person.crop.rectangle.fill":
+      p.addRoundedRect(in: CGRect(x: 5, y: 2.5, width: 16, height: 19), cornerSize: CGSize(width: 2.3, height: 2.3))
+      for y in [CGFloat(7),12,17] { move(2, y); line(6, y) }
+      p.addEllipse(in: CGRect(x: 10.3, y: 6, width: 5.5, height: 5.5))
+      move(8.7, 17); curve(17.5, 17, 8.7, 12.7, 17.5, 12.7)
+    case "person.2":
+      p.addEllipse(in: CGRect(x: 4, y: 4, width: 6, height: 6))
+      p.addEllipse(in: CGRect(x: 14, y: 4, width: 6, height: 6))
+      move(1.5, 21); line(1.5, 17.5); curve(12.5, 17.5, 1.5, 11.7, 12.5, 11.7); line(12.5, 21); line(1.5, 21)
+      move(14, 13); curve(22.5, 17.5, 18, 11.7, 22.5, 14)
+      line(22.5, 21); line(14.8, 21)
+    case "briefcase", "briefcase.fill":
+      p.addRoundedRect(in: CGRect(x: 2.2, y: 6.9, width: 19.6, height: 14.4), cornerSize: CGSize(width: 2.4, height: 2.4))
+      move(8, 6.8); line(8, 4); curve(16, 4, 8, 2.2, 16, 2.2); line(16, 6.8)
+      move(2.6, 11.5); line(21.5, 11.5)
+      move(8, 19); line(13, 14); curve(17, 10, 15.5, 15.5, 18.7, 12)
+      line(14.5, 12.2); line(12.5, 10); curve(8.6, 14, 10, 10.5, 8.5, 12)
+      line(5.5, 17); line(8, 19)
+    default:
+      for index in 0..<10 {
+        let angle = -Double.pi / 2 + Double(index) * Double.pi / 5
+        let radius = index.isMultiple(of: 2) ? 10.5 : 4.6
+        let x = 12 + CGFloat(cos(angle) * radius), y = 12 + CGFloat(sin(angle) * radius)
+        if index == 0 { move(x, y) } else { line(x, y) }
+      }
+      p.closeSubpath()
+    }
+    return p
+  }
+}
+
+private struct TactileCard<Actions: View>: View {
+  let title: String
+  let detail: String
+  let palette: HomePalette
+  let cancel: () -> Void
+  let actions: () -> Actions
+
+  init(title: String, detail: String, palette: HomePalette, cancel: @escaping () -> Void,
+       @ViewBuilder actions: @escaping () -> Actions) {
+    self.title = title; self.detail = detail; self.palette = palette
+    self.cancel = cancel; self.actions = actions
+  }
+
+  private var cardContent: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(title).font(.headline).foregroundStyle(palette.ink).accessibilityAddTraits(.isHeader)
+      if !detail.isEmpty {
+        Text(detail).font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+      }
+      actions()
+    }.padding(17)
+  }
+
+  var body: some View {
+    ZStack {
+      Color(red: 0.125, green: 0.11, blue: 0.094).opacity(palette.dark ? 0.56 : 0.40)
+        .ignoresSafeArea().onTapGesture(perform: cancel).accessibilityHidden(true)
+      ViewThatFits(in: .vertical) {
+        cardContent
+        ScrollView { cardContent }
+      }.frame(maxWidth: 390)
+        .background(palette.paper, in: RoundedRectangle(cornerRadius: 22))
+        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(palette.line, lineWidth: 0.8).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.19), radius: 16, y: 6)
+        .padding(18).accessibilityElement(children: .contain)
+    }
+  }
+}
+
+private struct TactileAction: View {
+  let title: String
+  let glyph: String
+  let palette: HomePalette
+  let action: () -> Void
+  var destructive = false
+  var primary = false
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        if !glyph.isEmpty {
+          ContactGlyph(name: glyph, size: 17, color: destructive ? .red : (primary ? .white : palette.blue))
+            .frame(width: 29, height: 29)
+            .background(primary ? Color.white.opacity(0.14) : palette.selected, in: RoundedRectangle(cornerRadius: 8))
+        }
+        Text(title).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 1)
+      }.padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: 44)
+        .foregroundStyle(destructive ? Color.red : (primary ? Color.white : palette.ink))
+        .background(primary ? Color(red: 0.13, green: 0.34, blue: 0.76) : palette.card, in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(primary ? Color.clear : palette.line, lineWidth: 0.7).allowsHitTesting(false) }
+    }.buttonStyle(.plain)
+  }
 }
 
 private enum HomeFilter: Hashable {
@@ -337,6 +492,8 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   @State private var groupName = ""
   @State private var selectedGroup = ""
   @State private var groupQuery = ""
+  @State private var groupSearchVisible = false
+  @State private var pinChoiceID: String?
   @State private var editingLabel: String?
   @State private var labelFormError: String?
   @State private var removeLabel = false
@@ -474,38 +631,9 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       output = ContactExport(data: Data())
       if case .failure = result { book.message = "Export was not completed." }
     }
-    .alert("Import local copies?", isPresented: $confirmImport) {
-      Button("Cancel", role: .cancel) { pendingImport = [] }
-      Button("Import") { if !book.appendCopies(pendingImport) { book.message = "No contacts imported." }; pendingImport = [] }
-    } message: { Text("Add \(pendingImport.count) new local records. Existing contacts will not be replaced. " + importDisclosure) }
-    .alert("Merge local contacts?", isPresented: $confirmMerge) {
-      Button("Cancel", role: .cancel) { pendingMerge = []; selectedMergeRows = [] }
-      Button("Merge") {
-        let now = book.people.filter { pendingMerge.contains($0.id) }
-        if Set(now) == Set(selectedMergeRows) && canMerge(now) { book.merge(pendingMerge) }
-        else { book.message = "These records changed or require separate review." }
-        pendingMerge = []; selectedMergeRows = []
-      }
-    } message: { Text("Compatible fields are preserved. Removed source records can be restored separately from Recently Deleted; restoring does not undo the merged record.") }
-    .alert("Permanently delete selected contacts?", isPresented: $confirmErase) {
-      Button("Cancel", role: .cancel) { pendingEraseIDs = [] }
-      Button("Delete", role: .destructive) {
-        if book.save(book.people, trash: book.trash.filter { !pendingEraseIDs.contains($0.id) }) { checkedTrash = [] }
-        pendingEraseIDs = []
-      }
-    } message: { Text("These entries cannot be restored from Recently Deleted. Previously saved snapshots or exported files may still contain copies.") }
-    .alert("Remove local backup?", isPresented: $confirmBackupDelete) {
-      Button("Cancel", role: .cancel) { backupToDelete = nil }
-      Button("Remove", role: .destructive) {
-        if let id = backupToDelete { _ = book.save(book.people, backups: book.backups.filter { $0.id != id }) }
-        backupToDelete = nil
-      }
-    } message: { Text("Only the selected local snapshot will be removed.") }
-    .accessibilityHidden(removeLabel)
-    .disabled(removeLabel)
-    .overlay {
-      if removeLabel { labelRemoveConfirmation }
-    }
+    .accessibilityHidden(rootDialogVisible)
+    .disabled(rootDialogVisible)
+    .overlay { rootDialog }
     .fullScreenCover(item: $draft, onDismiss: { creatingMyCard = false }) { route in
       EditView(initial: route.person, isNew: route.isNew) { updated in
         guard let next = try? Directory.put(book.people, updated), book.save(next) else { return false }
@@ -517,11 +645,79 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         return true
       }
     }
-    .alert("Contacts", isPresented: Binding(
-      get: { book.message != nil && draft == nil }, set: { if !$0 { book.message = nil } })) {
-      Button("OK") { book.message = nil }
-    } message: { Text(book.message ?? "") }
   }
+
+  private var rootDialogVisible: Bool {
+    confirmImport || confirmMerge || confirmErase || confirmBackupDelete || removeLabel || pinChoice != nil || (book.message != nil && draft == nil)
+  }
+
+  private var pinChoice: HomeContact? {
+    guard let id = pinChoiceID else { return nil }
+    return favorites.first { $0.id == id && $0.local != nil }
+  }
+
+  @ViewBuilder private var rootDialog: some View {
+    if confirmImport {
+      TactileCard(title: "Import local copies?", detail: "Add \(pendingImport.count) new local records. Existing contacts will not be replaced. " + importDisclosure,
+                  palette: palette, cancel: cancelImport) {
+        TactileAction(title: "Import", glyph: "square.and.arrow.down", palette: palette, action: {
+          confirmImport = false
+          if !book.appendCopies(pendingImport) { book.message = "No contacts imported." }
+          pendingImport = []
+        }, primary: true)
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: cancelImport)
+      }
+    } else if confirmMerge {
+      TactileCard(title: "Merge local contacts?", detail: "Compatible fields are preserved. Removed source records can be restored separately from Recently Deleted; restoring does not undo the merged record.",
+                  palette: palette, cancel: cancelMerge) {
+        TactileAction(title: "Merge", glyph: "person.2", palette: palette, action: {
+          confirmMerge = false
+          let now = book.people.filter { pendingMerge.contains($0.id) }
+          if Set(now) == Set(selectedMergeRows) && canMerge(now) { book.merge(pendingMerge) }
+          else { book.message = "These records changed or require separate review." }
+          pendingMerge = []; selectedMergeRows = []
+        }, primary: true)
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: cancelMerge)
+      }
+    } else if confirmErase {
+      TactileCard(title: "Permanently delete selected contacts?", detail: "These entries cannot be restored from Recently Deleted. Previously saved snapshots or exported files may still contain copies.",
+                  palette: palette, cancel: cancelErase) {
+        TactileAction(title: "Delete", glyph: "trash", palette: palette, action: {
+          confirmErase = false
+          if book.save(book.people, trash: book.trash.filter { !pendingEraseIDs.contains($0.id) }) { checkedTrash = [] }
+          pendingEraseIDs = []
+        }, destructive: true)
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: cancelErase)
+      }
+    } else if confirmBackupDelete {
+      TactileCard(title: "Remove local backup?", detail: "Only the selected local snapshot will be removed.", palette: palette, cancel: cancelBackupDelete) {
+        TactileAction(title: "Remove", glyph: "trash", palette: palette, action: {
+          confirmBackupDelete = false
+          if let id = backupToDelete { _ = book.save(book.people, backups: book.backups.filter { $0.id != id }) }
+          backupToDelete = nil
+        }, destructive: true)
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: cancelBackupDelete)
+      }
+    } else if removeLabel { labelRemoveConfirmation }
+    else if let choice = pinChoice {
+      let isPinned = pinned.contains { $0.id == choice.id }
+      TactileCard(title: "Speed Dial", detail: "Manage this favorite's local speed dial slot.", palette: palette, cancel: { pinChoiceID = nil }) {
+        TactileAction(title: isPinned ? "Unpin" : "Pin speed dial", glyph: "star", palette: palette, action: {
+          if let current = pinChoice { pinChoiceID = nil; togglePin(current) } else { pinChoiceID = nil }
+        }, primary: true)
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: { pinChoiceID = nil })
+      }
+    } else if let message = book.message, draft == nil {
+      TactileCard(title: "Contacts", detail: message, palette: palette, cancel: { book.message = nil }) {
+        TactileAction(title: "OK", glyph: "checkmark", palette: palette, action: { book.message = nil }, primary: true)
+      }
+    }
+  }
+
+  private func cancelImport() { confirmImport = false; pendingImport = [] }
+  private func cancelMerge() { confirmMerge = false; pendingMerge = []; selectedMergeRows = [] }
+  private func cancelErase() { confirmErase = false; pendingEraseIDs = [] }
+  private func cancelBackupDelete() { confirmBackupDelete = false; backupToDelete = nil }
 
   private var header: some View {
     HStack(spacing: 10) {
@@ -530,13 +726,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         else { Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(palette.subtle) }
       }.buttonStyle(.plain).frame(minWidth: 44, minHeight: 44).accessibilityLabel("Account & Settings").accessibilityIdentifier("account-avatar")
       VStack(alignment: .leading, spacing: 1) {
-        Text("Contacts").font(.title2.weight(.semibold))
+        Text("Contacts").font(.title3.weight(.semibold))
         Text("\(all.count) \(all.count == 1 ? "contact" : "contacts")").font(.subheadline).foregroundStyle(palette.subtle)
       }
       Spacer(minLength: 4)
       iconButton("plus", "Add person") { draft = DraftRoute(person: Person(), isNew: true) }
         .accessibilityIdentifier("add-person").disabled(book.unreadable)
-      iconButton("line.3.horizontal", "Menu") { openPage(.account) }
+      iconButton("line.3.horizontal", "Fix & Manage") { openPage(.manage) }
     }.padding(.horizontal, 15).padding(.top, 14).padding(.bottom, 12)
   }
   // Keep essential actions fixed without reserving a multi-line title block at
@@ -550,7 +746,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       Spacer()
       iconButton("plus", "Add person") { draft = DraftRoute(person: Person(), isNew: true) }
         .accessibilityIdentifier("add-person").disabled(book.unreadable)
-      iconButton("line.3.horizontal", "Menu") { openPage(.account) }
+      iconButton("line.3.horizontal", "Fix & Manage") { openPage(.manage) }
     }.padding(.horizontal, 15).padding(.vertical, 6)
   }
 
@@ -620,7 +816,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
 
   private var searchBar: some View {
     HStack(spacing: 8) {
-      Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(palette.subtle)
+      ContactGlyph(name: "magnifyingglass", size: 19, color: palette.subtle)
       TextField("Search \(all.count) contacts…", text: $query).focused($searchFocused)
         .onChange(of: searchFocused) { active in if active && page == .home { page = .search } }
         .onSubmit { rememberSearch() }
@@ -643,14 +839,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private var chipStrip: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 7) {
-        Menu {
-          ForEach(ContactSource.allCases, id: \.self) { item in Button(item.rawValue) { source = item; filter = .all } }
-        } label: { Label(source.rawValue, systemImage: "line.3.horizontal.decrease").font(.caption).padding(8).background(palette.card, in: Capsule()) }
         chip("All", .all)
         chip("Favorites", .favorites)
         ForEach(groups, id: \.self) { label in chip(label, .group(label)) }
         ForEach(deviceGroups, id: \.self) { label in chip(label + " · Device", .deviceGroup(label)) }
         chip("Unlabeled", .unlabeled)
+        Button { openPage(.filters) } label: { Label(source.rawValue, systemImage: "line.3.horizontal.decrease").font(.caption).padding(8).frame(minHeight: 44).background(palette.card, in: Capsule()) }
+          .buttonStyle(.plain).accessibilityLabel("Contact sources and filters")
       }.padding(.horizontal, 15)
     }
   }
@@ -708,36 +903,77 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         Text("Your favorite contacts will appear here.").font(.subheadline).foregroundStyle(palette.subtle)
           .padding(.horizontal, 15).padding(.bottom, 2)
       } else {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(alignment: .top, spacing: 12) {
-            ForEach(Array(favorites.prefix(6))) { row in
-              Button { select(row) } label: {
-                VStack(spacing: 4) {
-                  avatar(row, size: 48)
-                  Text(row.name).font(.caption).multilineTextAlignment(.center).lineLimit(2)
-                }.frame(width: 51)
-              }.buttonStyle(.plain).accessibilityLabel("Favorite " + row.name)
-            }
-          }.padding(.horizontal, 15)
-        }
+        favoriteSlots(Array(favorites.prefix(6)), showOrder: false).padding(.horizontal, 15)
       }
     }
   }
+  private func favoriteSlot(_ row: HomeContact, number: Int?, compact: Bool) -> some View {
+    Button { select(row) } label: {
+      VStack(spacing: 4) {
+        avatar(row, size: compact ? 46 : 50).overlay(alignment: .bottomTrailing) {
+          if number != nil {
+            ContactGlyph(name: "star.fill", size: 12, color: favoriteGold).padding(1).background(palette.paper, in: Circle())
+          }
+        }
+        Text(row.name).font(.caption).lineLimit(compact ? 2 : 4).multilineTextAlignment(.center)
+        if let number { Text("Speed Dial \(number)").font(.caption2).foregroundStyle(palette.subtle).multilineTextAlignment(.center) }
+      }.frame(width: compact ? 48 : 76).frame(minHeight: 44, alignment: .top)
+    }.buttonStyle(.plain).accessibilityLabel((number == nil ? "Favorite " : "Speed Dial \(number ?? 0), ") + row.name)
+      .simultaneousGesture(LongPressGesture().onEnded { _ in if number != nil && row.local != nil { pinChoiceID = row.id } })
+  }
+
+  private func scrollingFavoriteSlots(_ rows: [HomeContact], showOrder: Bool) -> some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(alignment: .top, spacing: 9) {
+        ForEach(Array(rows.enumerated()), id: \.offset) { item in
+          favoriteSlot(item.element, number: showOrder ? item.offset + 1 : nil, compact: false)
+        }
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder private func favoriteSlots(_ rows: [HomeContact], showOrder: Bool) -> some View {
+    if textSize.isAccessibilitySize {
+      scrollingFavoriteSlots(rows, showOrder: showOrder)
+    } else {
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .top, spacing: 7) {
+          ForEach(Array(rows.enumerated()), id: \.offset) { item in
+            favoriteSlot(item.element, number: showOrder ? item.offset + 1 : nil, compact: true)
+          }
+        }.fixedSize(horizontal: true, vertical: false)
+        scrollingFavoriteSlots(rows, showOrder: showOrder)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
   private func caption(_ label: String) -> some View { Text(label).font(.caption.weight(.medium)).foregroundStyle(palette.subtle) }
   private func iconButton(_ system: String, _ label: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      Image(systemName: system).font(.system(size: 19, weight: .regular)).frame(minWidth: 44, minHeight: 44)
+      ContactGlyph(name: system, size: 19, color: palette.ink).frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(label)
   }
   private func avatar(_ row: HomeContact, size: CGFloat) -> some View {
     ZStack {
-      Circle().fill(palette.selected)
+      Circle().fill(monogramColors(row).0)
       if let data = row.avatar, let image = UIImage(data: data) {
         Image(uiImage: image).resizable().scaledToFill()
-      } else { Text(row.initials).font(.system(size: size * 0.39, weight: .semibold)).foregroundStyle(palette.blue) }
+      } else { Text(row.initials).font(.system(size: size * 0.39, weight: .semibold)).foregroundStyle(monogramColors(row).1) }
     }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
   }
+  private func monogramColors(_ row: HomeContact) -> (Color, Color) {
+    let index = row.name.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 4 }
+    if palette.dark {
+      let backgrounds: [Color] = [palette.selected, Color(red: 0.20, green: 0.29, blue: 0.24), Color(red: 0.31, green: 0.26, blue: 0.19), Color(red: 0.27, green: 0.23, blue: 0.35)]
+      let inks: [Color] = [palette.blue, Color(red: 0.65, green: 0.85, blue: 0.72), Color(red: 0.96, green: 0.82, blue: 0.58), Color(red: 0.82, green: 0.75, blue: 0.98)]
+      return (backgrounds[index], inks[index])
+    }
+    let backgrounds: [Color] = [Color(red: 0.79, green: 0.87, blue: 0.96), Color(red: 0.82, green: 0.92, blue: 0.85), Color(red: 0.98, green: 0.89, blue: 0.70), Color(red: 0.91, green: 0.86, blue: 0.96)]
+    let inks: [Color] = [Color(red: 0.16, green: 0.33, blue: 0.57), Color(red: 0.16, green: 0.40, blue: 0.30), Color(red: 0.48, green: 0.32, blue: 0.09), Color(red: 0.42, green: 0.26, blue: 0.61)]
+    return (backgrounds[index], inks[index])
+  }
+  private var favoriteGold: Color { Color(red: 0.78, green: 0.52, blue: 0.13) }
   private func select(_ row: HomeContact) {
     if page == .search { rememberSearch() }
     if let person = row.local { path.append(person.id) }
@@ -752,7 +988,9 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   }
   private func contactRow(_ row: HomeContact, suffixes: [UUID: String]) -> some View {
     let suffix = row.local.flatMap { suffixes[$0.id] }
-    let caption = row.local.map(Directory.listCaption) ?? ([row.phone, row.organization, row.labels.joined(separator: " · ")].filter { !$0.isEmpty }.joined(separator: " · "))
+    let collision = row.local.map { contact in book.people.filter { $0.name == contact.name }.count > 1 } ?? false
+    let detailContext = [row.phone, row.organization, row.labels.joined(separator: " · ")].filter { !$0.isEmpty }.joined(separator: " · ")
+    let caption = collision ? (row.local.map(Directory.listCaption) ?? "") : (detailContext.isEmpty ? (row.local.map(Directory.listCaption) ?? "") : detailContext)
     let spokenSuffix = suffix.map { "Phone ends in " + $0.map { String($0) }.joined(separator: " ") }
     let sourceLabel = row.local != nil ? "Grapsee local" : "Device · read-only"
     let spoken = ([row.name, caption, sourceLabel] + (spokenSuffix.map { [$0] } ?? [])).joined(separator: ", ")
@@ -789,7 +1027,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 8) {
               contactAvatar(row)
-              Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+              contactName(row).font(.headline).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             contactSupportingText(caption, suffix: suffix, sourceLabel: sourceLabel)
@@ -798,8 +1036,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
           HStack(alignment: .center, spacing: 11) {
             contactAvatar(row)
             VStack(alignment: .leading, spacing: 2) {
-              Text(row.name).font(.headline).fixedSize(horizontal: false, vertical: true)
-              contactSupportingText(caption, suffix: suffix, sourceLabel: sourceLabel)
+              HStack(alignment: .firstTextBaseline, spacing: 4) {
+                contactName(row).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                if page == .favorites && row.favorite { ContactGlyph(name: "star.fill", size: 11, color: favoriteGold) }
+                Spacer(minLength: 0)
+                Text(row.local != nil ? "Local" : "Device").font(.caption2.weight(.medium)).foregroundStyle(palette.subtle).accessibilityHidden(true)
+              }
+              compactSupportingText(caption, suffix: suffix)
             }
             Spacer(minLength: 0)
           }
@@ -809,9 +1052,26 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       .accessibilityLabel(spoken).accessibilityValue(row.id).accessibilityIdentifier("person-" + row.name)
   }
 
+  private func contactName(_ row: HomeContact) -> Text {
+    let needle = query.cleaned
+    guard page == .search, !needle.isEmpty,
+          let range = row.name.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) else { return Text(row.name) }
+    return Text(String(row.name[..<range.lowerBound]))
+      + Text(String(row.name[range])).foregroundColor(palette.blue).bold()
+      + Text(String(row.name[range.upperBound...]))
+  }
+  @ViewBuilder private func compactSupportingText(_ caption: String, suffix: String?) -> some View {
+    if !caption.isEmpty {
+      Text(caption).font(.caption).foregroundStyle(palette.subtle)
+        .lineLimit(suffix == nil ? (page == .search ? 2 : 1) : nil)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if let suffix { Text("Phone ends in " + suffix).font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true) }
+  }
+
   private func contactAvatar(_ row: HomeContact) -> some View {
     avatar(row, size: 34).overlay(alignment: .bottomTrailing) {
-      if row.favorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(palette.blue).padding(1).background(palette.paper, in: Circle()) }
+      if row.favorite { ContactGlyph(name: "star.fill", size: 11, color: favoriteGold).padding(1).background(palette.paper, in: Circle()) }
     }
   }
 
@@ -859,12 +1119,12 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     Button(action: action) {
       if textSize.isAccessibilitySize {
         HStack(spacing: 6) {
-          Image(systemName: icon).font(.system(size: 21))
+          ContactGlyph(name: icon, size: 21, color: selected ? palette.blue : palette.subtle)
           Text(title).font(.caption2).fixedSize(horizontal: true, vertical: true)
         }.padding(.horizontal, 8).frame(minHeight: 44)
       } else {
         VStack(spacing: 3) {
-          Image(systemName: icon).font(.system(size: 21))
+          ContactGlyph(name: icon, size: 21, color: selected ? palette.blue : palette.subtle)
           Text(title).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
         }.frame(maxWidth: .infinity, minHeight: 44)
       }
@@ -935,14 +1195,14 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
   private func lineRow(_ icon: String, _ title: String, _ subtitle: String, action: (() -> Void)? = nil) -> some View {
     Button { action?() } label: {
       HStack(spacing: 12) {
-        Image(systemName: icon).font(.title3).foregroundStyle(palette.ink).frame(width: 26)
+        ContactGlyph(name: icon, size: 18, color: palette.ink).frame(width: 24)
         VStack(alignment: .leading, spacing: 3) {
-          Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
-          Text(subtitle).font(.subheadline).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
+          Text(title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+          Text(subtitle).font(.caption).foregroundStyle(palette.subtle).fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 4)
         if action != nil { Image(systemName: "chevron.right").foregroundStyle(palette.subtle) }
-      }.padding(13).contentShape(Rectangle())
+      }.padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 46).contentShape(Rectangle())
     }.buttonStyle(.plain).disabled(action == nil)
       .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 0.6).padding(.leading, 48) }
   }
@@ -1065,19 +1325,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
         VStack(alignment: .leading, spacing: 12) {
           sectionTitle("PINNED SPEED DIAL (\(pinned.count)) ★")
           if pinned.isEmpty { Text("Press and hold a favorite to pin it.").font(.subheadline).foregroundStyle(palette.subtle) }
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top) {
-              ForEach(Array(pinned.enumerated()), id: \.offset) { entry in
-                Button { select(entry.element) } label: {
-                  VStack(spacing: 4) {
-                    avatar(entry.element, size: 50)
-                    Text(entry.element.name).font(.caption).lineLimit(2).multilineTextAlignment(.center)
-                    Text("Speed Dial \(entry.offset + 1)").font(.caption2).foregroundStyle(palette.subtle)
-                  }.frame(width: 62)
-                }.buttonStyle(.plain).contextMenu { Button("Unpin") { togglePin(entry.element) } }
-              }
-            }
-          }
+          favoriteSlots(pinned, showOrder: true)
           let list = favorites.filter { row in
             let matches = row.local.map { !Directory.visible([$0], query).isEmpty } ?? false
             switch filter {
@@ -1091,7 +1339,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
             if list.isEmpty { Text("No favorites here").padding(15) }
             ForEach(list) { row in
               contactRow(row, suffixes: Directory.listPhoneSuffixes(list.compactMap(\.local)))
-                .contextMenu { Button(pinned.contains { $0.id == row.id } ? "Unpin" : "Pin speed dial") { togglePin(row) } }
+                .simultaneousGesture(LongPressGesture().onEnded { _ in if row.local != nil { pinChoiceID = row.id } })
             }
           }
         }.padding(15)
@@ -1106,15 +1354,44 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     else { book.message = "Six speed-dial slots are already filled."; return }
     pinStorage = keys.joined(separator: ",")
   }
+  private func featuredGroupCard(_ name: String) -> some View {
+    let rows = name == "Favorites" ? favorites : filtered(.group(name))
+    let glyph = name == "Family" ? "house" : name == "Work" ? "briefcase" : name == "Favorites" ? "star.fill" : "person.2"
+    let ink = name == "Favorites" ? favoriteGold : (name == "Friends" ? Color(red: 0.51, green: 0.31, blue: 0.72) : palette.blue)
+    return Button {
+      if name == "Favorites" { navigate(.favorites) }
+      else { navigate(.home); filter = .group(name) }
+    } label: {
+      HStack(spacing: 7) {
+        ContactGlyph(name: glyph, size: 16, color: ink)
+          .frame(width: 27, height: 27).background(ink.opacity(0.13), in: Circle())
+        VStack(alignment: .leading, spacing: 2) {
+          Text(name).font(.subheadline.weight(.semibold))
+          Text("\(rows.count) contacts").font(.caption).foregroundStyle(palette.subtle)
+        }.fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+        if !textSize.isAccessibilitySize && !rows.isEmpty {
+          HStack(spacing: -5) {
+            ForEach(Array(rows.prefix(3))) { row in avatar(row, size: 16).overlay { Circle().stroke(palette.paper, lineWidth: 1) } }
+          }
+        }
+        ContactGlyph(name: "chevron.right", size: 10, color: palette.subtle)
+      }.padding(9).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.7).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.035), radius: 1, y: 1)
+    }.buttonStyle(.plain)
+  }
+
   private var groupsPage: some View {
     VStack(spacing: 0) {
       pageHeader("Groups & Labels", "\(groups.count) labels · \(all.count) contacts") {
         iconButton("plus", "Create label") { beginLabelForm() }
-        iconButton("magnifyingglass", "Search labels") { groupQuery = "" }
+        iconButton("magnifyingglass", "Search labels") { groupSearchVisible.toggle(); if !groupSearchVisible { groupQuery = "" } }
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          TextField("Search labels", text: $groupQuery).padding(11).background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
+          if groupSearchVisible { TextField("Search labels", text: $groupQuery).padding(11).background(palette.paper, in: RoundedRectangle(cornerRadius: 9)) }
           ScrollView(.horizontal, showsIndicators: false) {
             HStack {
               pill("All sources", selected: source == .all) { source = .all }
@@ -1123,15 +1400,9 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
             }
           }
           sectionTitle("FEATURED GROUPS")
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: 140))], spacing: 10) {
-            ForEach(["Family", "Work", "Favorites", "Friends"], id: \.self) { name in
-              sheetCard {
-                lineRow(name == "Favorites" ? "star" : "person.2", name,
-                        "\(name == "Favorites" ? favorites.count : filtered(.group(name)).count) contacts") {
-                  if name == "Favorites" { navigate(.favorites) }
-                  else { navigate(.home); filter = .group(name) }
-                }
-              }
+          LazyVGrid(columns: textSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            ForEach(["Family", "Work", "Favorites", "Friends"].filter { $0 == "Favorites" || (source != .device && groups.contains($0)) }, id: \.self) { name in
+              featuredGroupCard(name)
             }
           }
           let list = source == .device ? [] : groups.filter { groupQuery.isEmpty || $0.folded.contains(groupQuery.folded) }
@@ -1199,9 +1470,16 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          sheetCard {
-            lineRow("person.2.badge.plus", "\(candidates.flatMap { $0 }.count) Duplicate Contacts Found", "Review groups; merge only when a number or email is shared")
-          }
+          HStack(alignment: .top, spacing: 11) {
+            ContactGlyph(name: "person.2", size: 24, color: palette.blue).frame(width: 31)
+            VStack(alignment: .leading, spacing: 4) {
+              Text("\(candidates.flatMap { $0 }.count) Duplicate Contacts Found").font(.headline)
+              Text("\(candidates.count) matching-name groups. Review before merging shared numbers or emails.").font(.caption).foregroundStyle(palette.subtle)
+            }
+            Spacer(minLength: 0)
+          }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.selected.opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
+            .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.blue.opacity(0.32), lineWidth: 0.7) }
           sectionTitle("DUPLICATE GROUPS TO REVIEW (\(candidates.count))")
           ForEach(Array(candidates.enumerated()), id: \.offset) { entry in
             let group = entry.element
@@ -1213,7 +1491,17 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
                   .buttonStyle(.borderedProminent).disabled(!canMerge(group))
               }.padding(10)
               ForEach(group) { person in
-                lineRow("person.crop.circle", person.name, ([person.phone,person.email,person.organization].filter { !$0.isEmpty }).joined(separator: " · ")) { path.append(person.id) }
+                Button { path.append(person.id) } label: {
+                  HStack(spacing: 9) {
+                    avatar(HomeContact(local: person, device: nil), size: 27)
+                    VStack(alignment: .leading, spacing: 2) {
+                      Text(person.name).font(.subheadline.weight(.semibold))
+                      Text([person.phone, person.email, person.organization].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(palette.subtle)
+                    }
+                    Spacer(minLength: 0)
+                  }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 44)
+                }.buttonStyle(.plain)
+                Divider().background(palette.line)
               }
               HStack {
                 Text(canMerge(group) ? "Tap a record to compare" : "Separate review required").font(.caption).foregroundStyle(palette.subtle)
@@ -1241,6 +1529,26 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
       outputType = format; outputName = "grapsee-contacts"; exporter = true
     } catch { book.message = "Could not prepare export." }
   }
+  private func backupHistoryRow(_ snapshot: LocalBackup) -> some View {
+    HStack(alignment: .center, spacing: 8) {
+      ContactGlyph(name: "doc.badge.clock", size: 20, color: palette.ink).frame(width: 24)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(snapshot.date.formatted(date: .abbreviated, time: .shortened)).font(.subheadline.weight(.semibold))
+        Text("\(snapshot.contacts.count) contacts · In-app snapshot").font(.caption).foregroundStyle(palette.subtle)
+      }
+      Spacer(minLength: 1)
+      Button {
+        pendingImport = snapshot.contacts
+        importDisclosure = "Restores as new local copies; existing records and profile/pin selections remain unchanged."
+        confirmImport = true
+      } label: {
+        Text("Restore").font(.caption.weight(.semibold)).foregroundStyle(palette.blue).padding(8).frame(minHeight: 44)
+          .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(palette.blue, lineWidth: 0.8) }
+      }.buttonStyle(.plain)
+      iconButton("trash", "Remove backup") { backupToDelete = snapshot.id; confirmBackupDelete = true }
+    }.padding(.horizontal, 10).padding(.vertical, 5)
+  }
+
   private var backupPage: some View {
     VStack(spacing: 0) {
       pageHeader("Import, Export & Backup") { iconButton("info.circle", "Backup information") { book.message = "Local backups stay in this app and may be lost if it is removed. Export an independent JSON file to preserve records outside the app. Exported files are not encrypted by Grapsee." } }
@@ -1273,9 +1581,7 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
               _ = book.save(book.people, backups: [LocalBackup(date: Date(), contacts: book.people)] + book.backups)
             }
             ForEach(book.backups) { snapshot in
-              lineRow("doc.badge.clock", snapshot.date.formatted(date: .abbreviated, time: .shortened), "\(snapshot.contacts.count) contacts · Restore as copies") {
-                pendingImport = snapshot.contacts; importDisclosure = "Restores as new local copies; existing records and profile/pin selections remain unchanged."; confirmImport = true
-              }.contextMenu { Button("Remove backup", role: .destructive) { backupToDelete = snapshot.id; confirmBackupDelete = true } }
+              backupHistoryRow(snapshot)
             }
           }
         }.padding(15)
@@ -1315,11 +1621,13 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
                 }
                 avatar(HomeContact(local: entry.person, device: nil), size: 36)
                 VStack(alignment: .leading, spacing: 4) {
-                  Text(entry.person.name).font(.headline)
+                  Text(entry.person.name).font(.subheadline.weight(.semibold))
+                  let context = Directory.listCaption(entry.person)
+                  Text(context + " · Deleted " + String(max(0, 30 - entry.daysLeft)) + " days ago").font(.caption).foregroundStyle(palette.subtle)
                   if entry.mergedInto != nil { Text("Merge source · restoring does not undo merge").font(.caption2).foregroundStyle(palette.subtle) }
-                  Text("\(entry.daysLeft) days left").font(.caption).padding(4).background(palette.card, in: Capsule())
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                Text("\(entry.daysLeft) days left").font(.caption2).padding(4).background(palette.card, in: RoundedRectangle(cornerRadius: 6))
                 iconButton("arrow.uturn.backward", "Restore " + entry.person.name) { if book.restore([entry.id]) { checkedTrash.remove(entry.id) } }
               }.padding(8)
               Divider().background(palette.line)
@@ -1355,8 +1663,8 @@ private enum SearchScope: String, CaseIterable { case all = "All", phone = "Phon
     }
   }
 
-  private var settingsBodySurface: Color { palette.dark ? palette.paper : Color(red: 0.973, green: 0.961, blue: 0.937) }
-  private var settingsCardSurface: Color { palette.dark ? palette.card : palette.paper }
+  private var settingsBodySurface: Color { palette.background }
+  private var settingsCardSurface: Color { palette.paper }
 
   private var settingsDivider: some View {
     palette.line.frame(height: 0.65).accessibilityHidden(true)
@@ -2067,7 +2375,7 @@ struct DetailView: View {
   @State private var showTools = false
   private var palette: HomePalette { HomePalette(dark: scheme == .dark) }
   private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) { Image(systemName: name).font(.title3).frame(width: 44, height: 44) }
+    Button(action: action) { ContactGlyph(name: name, size: 19, color: palette.ink).frame(width: 44, height: 44) }
       .buttonStyle(.plain).accessibilityLabel(label)
   }
   private func title(_ value: String) -> some View {
@@ -2105,8 +2413,8 @@ struct DetailView: View {
   private func actionTile(_ icon: String, _ label: String, primary: Bool = false, enabled: Bool = true, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       VStack(spacing: 5) {
-        Image(systemName: icon).font(textSize.isAccessibilitySize ? .system(size: 21) : .title3).frame(width: 35, height: 35)
-          .background(primary ? palette.blue : palette.selected, in: Circle()).foregroundStyle(primary ? Color.white : palette.blue)
+        ContactGlyph(name: icon, size: 19, color: primary ? .white : palette.blue).frame(width: 35, height: 35)
+          .background(primary ? palette.blue : palette.selected, in: Circle())
         Text(label).font(.caption).multilineTextAlignment(.center)
       }.frame(maxWidth: .infinity)
     }.buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.5)
@@ -2134,6 +2442,21 @@ struct DetailView: View {
     actionTile("video", "Video", enabled: false) {}
     actionTile("envelope", "Email", enabled: !person.usableEmails.isEmpty) { chooseEmail = true }
   }
+  }
+
+  @ViewBuilder private var detailFooterActions: some View {
+    Button { startSharing() } label: {
+      Text("Share Contact").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+        .background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
+        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.line, lineWidth: 0.8) }
+    }.buttonStyle(.plain)
+    Button {
+      book.message = "Blocking and spam reporting are managed by supported phone services."
+    } label: {
+      Text("Block & Report Spam").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+        .background(palette.paper, in: RoundedRectangle(cornerRadius: 9))
+        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.line, lineWidth: 0.8) }
+    }.buttonStyle(.plain)
   }
 
   private var chosenCard: Person {
@@ -2182,8 +2505,14 @@ struct DetailView: View {
             if !person.organization.isEmpty { Text("Local · " + person.organization).font(.subheadline).foregroundStyle(palette.subtle).multilineTextAlignment(.center) }
             if myCard { Text("My Profile Card · Local").font(.caption).padding(7).background(palette.selected, in: Capsule()).foregroundStyle(palette.blue) }
             else if person.favorite || !(person.labels ?? []).isEmpty {
-              Text((person.labels ?? []).joined(separator: " · ") + (person.favorite ? "  Favorite ★" : "")).font(.caption).padding(7)
-                .background(palette.card, in: Capsule())
+              ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                  ForEach(person.labels ?? [], id: \.self) { label in Text(label).font(.caption).padding(6).background(palette.card, in: Capsule()) }
+                  if person.favorite { Text("Favorite ★").font(.caption).padding(6).background(palette.card, in: Capsule()) }
+                }
+                Text((person.labels ?? []).joined(separator: " · ") + (person.favorite ? " · Favorite ★" : ""))
+                  .font(.caption).multilineTextAlignment(.center).padding(7).background(palette.card, in: Capsule())
+              }
             }
           }
           detailActionPanel
@@ -2222,44 +2551,83 @@ struct DetailView: View {
             } else {
               title("LABELS & GROUPS")
               dataRow("tag", (person.labels ?? []).isEmpty ? "Unlabeled" : (person.labels ?? []).joined(separator: " · "))
-              title("RECENT INTERACTIONS")
-              dataRow("clock", "Interaction history unavailable", "iPhone does not provide this call history")
+              VStack(alignment: .leading, spacing: 4) {
+                Text("RECENT INTERACTIONS").font(.caption.weight(.medium)).foregroundStyle(palette.subtle)
+                Text("Interaction history unavailable").font(.subheadline)
+                Text("iPhone does not provide this call history.").font(.caption).foregroundStyle(palette.subtle)
+              }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.card, in: RoundedRectangle(cornerRadius: 9)).padding(8)
             }
             title("NOTES")
             dataRow("square.and.pencil", person.note.isEmpty ? "No notes" : person.note)
           }.background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
             .overlay { RoundedRectangle(cornerRadius: 11).stroke(palette.line, lineWidth: 0.8) }
-          HStack {
-            Button("Share Contact") { startSharing() }.buttonStyle(.bordered)
-            Button("Block & Report Spam") { book.message = "Blocking and spam reporting are managed by supported phone services." }.buttonStyle(.bordered)
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { detailFooterActions }
+            VStack(spacing: 8) { detailFooterActions }
           }
           Button("Delete contact", role: .destructive) { confirm = true }.accessibilityIdentifier("delete-person").padding(.bottom, 12)
         }.padding(15)
       }
       footer
     }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.ink)
-      .confirmationDialog("Choose a number", isPresented: $chooseCall, titleVisibility: .visible) {
-        ForEach(Array(Set(person.callableNumbers)).sorted(), id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("tel", n) } } }
-      }
-      .confirmationDialog("Choose a number", isPresented: $chooseMessage, titleVisibility: .visible) {
-        ForEach(Array(Set(person.callableNumbers)).sorted(), id: \.self) { phone in Button(phone) { if let n = Person(phone: phone).dialDigits { launch("sms", n) } } }
-      }
-      .confirmationDialog("Choose an email address", isPresented: $chooseEmail, titleVisibility: .visible) {
-        ForEach(Array(Set(person.usableEmails)).sorted(), id: \.self) { email in Button(email) { if let e = Person(email: email).mailAddress { launch("mailto", e) } } }
-      }
-      .confirmationDialog("Contact actions", isPresented: $showTools, titleVisibility: .visible) {
-        Button("Edit", action: edit)
-        if let chooseCard { Button("Choose a different My Card", action: chooseCard) }
-        Button("Delete contact", role: .destructive) { confirm = true }
-      }
+      .accessibilityHidden(detailDialogVisible)
+      .disabled(detailDialogVisible)
+      .overlay { detailDialog }
       .fullScreenCover(isPresented: $shareFields, onDismiss: clearShareSelection) {
         selectedSharingPage
       }
-      .alert("Delete this contact?", isPresented: $confirm) {
-        Button("Keep contact", role: .cancel) {}
-        Button("Delete", role: .destructive) { if book.remove(person) { deleted() } }
-      } message: { Text("This moves the local contact to Recently Deleted for up to 30 days.") }
   }
+
+  private var detailDialogVisible: Bool { chooseCall || chooseMessage || chooseEmail || showTools || confirm }
+  private func closeDetailDialog() {
+    chooseCall = false; chooseMessage = false; chooseEmail = false; showTools = false; confirm = false
+  }
+
+  @ViewBuilder private var detailDialog: some View {
+    if confirm {
+      TactileCard(title: "Delete this contact?", detail: "This moves the local contact to Recently Deleted for up to 30 days.", palette: palette, cancel: closeDetailDialog) {
+        TactileAction(title: "Delete", glyph: "trash", palette: palette, action: {
+          closeDetailDialog()
+          if book.remove(person) { deleted() }
+        }, destructive: true).accessibilityIdentifier("contacts-confirm-delete")
+        TactileAction(title: "Keep contact", glyph: "", palette: palette, action: closeDetailDialog)
+          .accessibilityIdentifier("contacts-confirm-keep")
+      }
+    } else if chooseCall || chooseMessage {
+      let call = chooseCall
+      TactileCard(title: "Choose a number", detail: call ? "Open the phone app with the selected number." : "Compose a message to the selected number.",
+                  palette: palette, cancel: closeDetailDialog) {
+        ForEach(Array(Set(person.callableNumbers)).sorted(), id: \.self) { value in
+          TactileAction(title: value, glyph: call ? "phone" : "bubble.left", palette: palette, action: {
+            closeDetailDialog()
+            if let number = Person(phone: value).dialDigits { launch(call ? "tel" : "sms", number) }
+          })
+        }
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: closeDetailDialog)
+      }
+    } else if chooseEmail {
+      TactileCard(title: "Choose an email address", detail: "Open your email app to compose a message.", palette: palette, cancel: closeDetailDialog) {
+        ForEach(Array(Set(person.usableEmails)).sorted(), id: \.self) { value in
+          TactileAction(title: value, glyph: "envelope", palette: palette, action: {
+            closeDetailDialog()
+            if let address = Person(email: value).mailAddress { launch("mailto", address) }
+          })
+        }
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: closeDetailDialog)
+      }
+    } else if showTools {
+      TactileCard(title: "Contact actions", detail: "Manage this local contact.", palette: palette, cancel: closeDetailDialog) {
+        TactileAction(title: "Edit", glyph: "pencil", palette: palette, action: { closeDetailDialog(); edit() })
+        if let chooseCard {
+          TactileAction(title: "Choose a different My Card", glyph: "person.crop.circle", palette: palette, action: { closeDetailDialog(); chooseCard() })
+        }
+        TactileAction(title: "Delete contact", glyph: "trash", palette: palette, action: { closeDetailDialog(); confirm = true }, destructive: true)
+        TactileAction(title: "Cancel", glyph: "", palette: palette, action: closeDetailDialog)
+      }
+    }
+  }
+
   private func clearShareSelection() {
     shareQR = false
     shareOrganization = false
@@ -2384,6 +2752,7 @@ struct DetailView: View {
 
 struct EditView: View {
   @Environment(\.dismiss) var dismiss
+  @Environment(\.colorScheme) private var scheme
   let initial: Person
   let isNew: Bool
   let submit: (Person) -> Bool
@@ -2396,64 +2765,121 @@ struct EditView: View {
     self.submit = submit
     _draft = State(initialValue: initial)
   }
-  var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          TextField("Name", text: $draft.name).accessibilityIdentifier("contact-name")
-          TextField("Organization", text: $draft.organization).accessibilityIdentifier(
-            "contact-organization")
-        } footer: {
-          Text("Only a name is required.")
-        }
-        Section("Reach them") {
-          TextField("Phone", text: $draft.phone).keyboardType(.phonePad)
-          TextField("Email", text: $draft.email).keyboardType(.emailAddress)
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-        }
-        Section("Additional contact information") {
-          ForEach((draft.alternatePhones ?? []).indices, id: \.self) { index in
-            HStack {
-              TextField("Additional phone", text: Binding(get: { draft.alternatePhones?[index] ?? "" }, set: { if draft.alternatePhones?.indices.contains(index) == true { draft.alternatePhones?[index] = $0 } })).keyboardType(.phonePad)
-              Button(role: .destructive) { draft.alternatePhones?.remove(at: index) } label: { Image(systemName: "minus.circle").accessibilityLabel("Remove additional phone") }
-            }
-          }
-          Button("Add phone number") { draft.alternatePhones = (draft.alternatePhones ?? []) + [""] }.disabled((draft.alternatePhones ?? []).count >= 50)
-          ForEach((draft.alternateEmails ?? []).indices, id: \.self) { index in
-            HStack {
-              TextField("Additional email", text: Binding(get: { draft.alternateEmails?[index] ?? "" }, set: { if draft.alternateEmails?.indices.contains(index) == true { draft.alternateEmails?[index] = $0 } })).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
-              Button(role: .destructive) { draft.alternateEmails?.remove(at: index) } label: { Image(systemName: "minus.circle").accessibilityLabel("Remove additional email") }
-            }
-          }
-          Button("Add email address") { draft.alternateEmails = (draft.alternateEmails ?? []) + [""] }.disabled((draft.alternateEmails ?? []).count >= 50)
-        }
-        Section("Notes") {
-          TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(3...8)
-        }
-        if !draft.name.cleaned.isEmpty && !draft.trimmed.valid {
-          Text("Shorten a field: name 120, organization 160, phone 80, email 254, notes 2,000.")
-            .font(.caption)
-        }
-      }.navigationTitle(isNew ? "New person" : "Edit person").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel") { if draft == initial { dismiss() } else { discard = true } }
-          }
-          ToolbarItem(placement: .confirmationAction) {
-            Button("Save") { if !submit(draft.trimmed) { failure = true } }.accessibilityIdentifier(
-              "save-person"
-            ).disabled(!draft.trimmed.valid)
-          }
-        }
-    }.interactiveDismissDisabled(draft != initial)
-      .confirmationDialog("Discard changes?", isPresented: $discard, titleVisibility: .visible) {
-        Button("Discard", role: .destructive) { dismiss() }
-        Button("Keep editing", role: .cancel) {}
+  private var palette: HomePalette { HomePalette(dark: scheme == .dark) }
+  private var dialogVisible: Bool { discard || failure }
+  private func cancel() { if draft == initial { dismiss() } else { discard = true } }
+  private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(title.uppercased()).font(.caption).foregroundStyle(palette.subtle).accessibilityAddTraits(.isHeader)
+      VStack(alignment: .leading, spacing: 0, content: content)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.paper, in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(palette.line, lineWidth: 0.7).allowsHitTesting(false) }
+    }
+  }
+  private var separator: some View { palette.line.frame(height: 0.6).accessibilityHidden(true) }
+  private func fieldRow<Content: View>(_ glyph: String, @ViewBuilder content: () -> Content) -> some View {
+    HStack(alignment: .center, spacing: 10) {
+      ContactGlyph(name: glyph, size: 17, color: palette.subtle).frame(width: 23)
+      content()
+    }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44)
+  }
+  private var primaryFields: some View {
+    card("Contact details · only a name is required") {
+      fieldRow("person.crop.circle") {
+        TextField("Name", text: $draft.name).accessibilityIdentifier("contact-name")
       }
-      .alert("Could not save", isPresented: $failure) {
-        Button("OK") {}
-      } message: {
-        Text("Your draft is still here. Try again before leaving.")
+      separator
+      fieldRow("briefcase") {
+        TextField("Organization", text: $draft.organization).accessibilityIdentifier("contact-organization")
+      }
+      separator
+      fieldRow("phone") { TextField("Phone", text: $draft.phone).keyboardType(.phonePad) }
+      separator
+      fieldRow("envelope") {
+        TextField("Email", text: $draft.email).keyboardType(.emailAddress)
+          .textInputAutocapitalization(.never).autocorrectionDisabled()
+      }
+    }
+  }
+  private var additionalFields: some View {
+    card("Additional contact information") {
+      ForEach((draft.alternatePhones ?? []).indices, id: \.self) { index in
+        fieldRow("phone") {
+          TextField("Additional phone", text: Binding(get: {
+            guard draft.alternatePhones?.indices.contains(index) == true else { return "" }
+            return draft.alternatePhones?[index] ?? ""
+          }, set: { if draft.alternatePhones?.indices.contains(index) == true { draft.alternatePhones?[index] = $0 } })).keyboardType(.phonePad)
+          Button(role: .destructive) { if draft.alternatePhones?.indices.contains(index) == true { draft.alternatePhones?.remove(at: index) } } label: {
+            Image(systemName: "minus.circle").frame(minWidth: 44, minHeight: 44).accessibilityLabel("Remove additional phone")
+          }
+        }
+        separator
+      }
+      fieldRow("plus") {
+        Button("Add phone number") { draft.alternatePhones = (draft.alternatePhones ?? []) + [""] }
+          .disabled((draft.alternatePhones ?? []).count >= 50)
+      }
+      separator
+      ForEach((draft.alternateEmails ?? []).indices, id: \.self) { index in
+        fieldRow("envelope") {
+          TextField("Additional email", text: Binding(get: {
+            guard draft.alternateEmails?.indices.contains(index) == true else { return "" }
+            return draft.alternateEmails?[index] ?? ""
+          }, set: { if draft.alternateEmails?.indices.contains(index) == true { draft.alternateEmails?[index] = $0 } })).keyboardType(.emailAddress)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+          Button(role: .destructive) { if draft.alternateEmails?.indices.contains(index) == true { draft.alternateEmails?.remove(at: index) } } label: {
+            Image(systemName: "minus.circle").frame(minWidth: 44, minHeight: 44).accessibilityLabel("Remove additional email")
+          }
+        }
+        separator
+      }
+      fieldRow("plus") {
+        Button("Add email address") { draft.alternateEmails = (draft.alternateEmails ?? []) + [""] }
+          .disabled((draft.alternateEmails ?? []).count >= 50)
+      }
+    }
+  }
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Button("Cancel", action: cancel).frame(minHeight: 44)
+        Spacer(minLength: 0)
+        Text(isNew ? "New person" : "Edit person").font(.headline).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 0)
+        Button("Save") { if !submit(draft.trimmed) { failure = true } }.frame(minHeight: 44)
+          .accessibilityIdentifier("save-person").disabled(!draft.trimmed.valid)
+      }.padding(.horizontal, 12).frame(maxWidth: 560).frame(maxWidth: .infinity)
+      separator
+      ScrollView {
+        VStack(alignment: .leading, spacing: 15) {
+          primaryFields
+          additionalFields
+          card("Notes") {
+            fieldRow("square.and.pencil") {
+              TextField("Add a note", text: $draft.note, axis: .vertical).lineLimit(3...8)
+            }
+          }
+          if !draft.name.cleaned.isEmpty && !draft.trimmed.valid {
+            Text("Shorten a field: name 120, organization 160, phone 80, email 254, notes 2,000.").font(.caption).foregroundStyle(palette.subtle)
+          }
+        }.padding(.horizontal, 14).padding(.top, 13).padding(.bottom, 20)
+          .frame(maxWidth: 560).frame(maxWidth: .infinity)
+      }.scrollDismissesKeyboard(.interactively)
+    }.background(palette.background.ignoresSafeArea()).foregroundStyle(palette.ink).tint(palette.blue)
+      .interactiveDismissDisabled(draft != initial)
+      .accessibilityHidden(dialogVisible).disabled(dialogVisible)
+      .overlay {
+        if discard {
+          TactileCard(title: "Discard changes?", detail: "The unsaved edits will not be kept.", palette: palette, cancel: { discard = false }) {
+            TactileAction(title: "Discard", glyph: "trash", palette: palette, action: { discard = false; dismiss() }, destructive: true)
+            TactileAction(title: "Keep editing", glyph: "", palette: palette, action: { discard = false })
+          }
+        } else if failure {
+          TactileCard(title: "Could not save", detail: "Your draft is still here. Try again before leaving.", palette: palette, cancel: { failure = false }) {
+            TactileAction(title: "OK", glyph: "checkmark", palette: palette, action: { failure = false }, primary: true)
+          }
+        }
       }
   }
 }

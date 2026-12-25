@@ -21,6 +21,11 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -133,12 +138,12 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
     val ctx=LocalContext.current
     val c=entry.person
     val isDevice=entry.system!=null
-    var sheet by remember { mutableStateOf<String?>(null) }
-    var shareMode by remember { mutableStateOf("share") }
-    var qrPayload by remember { mutableStateOf<String?>(null) }
-    var includePhones by remember { mutableStateOf(true) }
-    var includeEmails by remember { mutableStateOf(true) }
-    var includeOrg by remember { mutableStateOf(true) }
+    var sheet by remember(c.id,isDevice) { mutableStateOf<String?>(null) }
+    var shareMode by remember(c.id,isDevice) { mutableStateOf("share") }
+    var qrPayload by remember(c.id,isDevice) { mutableStateOf<String?>(null) }
+    var includePhones by remember(c.id,isDevice) { mutableStateOf(false) }
+    var includeEmails by remember(c.id,isDevice) { mutableStateOf(false) }
+    var includeOrg by remember(c.id,isDevice) { mutableStateOf(false) }
     val phones=entry.phones
     val emails=entry.emails
     fun checkSource():Boolean {
@@ -174,9 +179,23 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
         else if(choices.size>1) sheet=mode
         else notice("No valid "+if(mode=="email") "email address is saved." else "number is saved.")
     }
-    fun share(mode:String) { if(!checkSource())return;shareMode=mode;includePhones=true;includeEmails=true;includeOrg=true;sheet="confirm-share" }
-    SideEffect{onSubpageChanged(qrPayload!=null)}
-    BackHandler(enabled=qrPayload!=null){qrPayload=null}
+    fun closeShare(){sheet=null;includePhones=false;includeEmails=false;includeOrg=false}
+    fun share(mode:String) { if(!checkSource())return;shareMode=mode;includePhones=false;includeEmails=false;includeOrg=false;sheet="confirm-share" }
+    val sharingPage=sheet=="confirm-share"
+    SideEffect{onSubpageChanged(qrPayload!=null||sharingPage)}
+    BackHandler(enabled=qrPayload!=null||sharingPage){if(qrPayload!=null)qrPayload=null else closeShare()}
+    if(sharingPage){
+        ProfileSharePage(c.name,shareMode,p,phones.size,emails.size,c.organization.isNotBlank(),
+            includePhones,includeEmails,includeOrg,{includePhones=it},{includeEmails=it},{includeOrg=it},::closeShare){
+            if(checkSource()){
+                val data=runCatching{ProfileVCard.build(c.name,if(includePhones)phones else emptyList(),if(includeEmails)emails else emptyList(),if(includeOrg)c.organization else "")}.getOrNull()
+                val mode=shareMode;closeShare()
+                if(data==null)notice("These fields cannot be represented safely in a vCard. For private contacts, use the local JSON export instead.")
+                else when(mode){"qr"->qrPayload=data;"save"->sharing.save(data,isDevice);else->sharing.share(data,isDevice)}
+            }
+        }
+        return
+    }
     val fullQR=qrPayload
     if(fullQR!=null){
         Column(Modifier.fillMaxSize().background(p.canvas)){
@@ -185,7 +204,7 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
                 Text("Contact QR code",fontSize=19.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
             }
             HorizontalDivider(color=p.rule)
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(15.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){Column(Modifier.widthIn(max=560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(15.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
                 val bitmap=remember(fullQR){
                     try{
                         val matrix=QRCodeWriter().encode(fullQR,BarcodeFormat.QR_CODE,512,512,mapOf(EncodeHintType.CHARACTER_SET to "UTF-8"))
@@ -199,7 +218,7 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
                 }
                 Text("Show this code only to someone you want to share the selected contact details with.",fontSize=13.sp,color=p.muted)
                 OutlinedButton(onClick={qrPayload=null},modifier=Modifier.fillMaxWidth()){Text("Close QR code")}
-            }
+            }}
         }
         return
     }
@@ -213,7 +232,8 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
             IconTap("edit","Edit",p.ink,action=edit)
             IconTap("more","More contact actions",p.ink) { sheet="menu" }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=15.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.TopCenter){
+        Column(Modifier.widthIn(max=560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=15.dp),horizontalAlignment=Alignment.CenterHorizontally) {
             Spacer(Modifier.height(4.dp))
             Box(Modifier.size(69.dp).border(1.dp,p.rule,CircleShape).padding(4.dp)) {
                 HomeAvatar(entry,p,61)
@@ -227,24 +247,29 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
             if(isDevice)Text("Device contact · managed by your device",fontSize=10.sp,color=p.muted)
             Spacer(Modifier.height(5.dp))
             if(isCard) Text("My Profile Card • "+if(isDevice)"Device contact" else "Local",fontSize=11.sp,color=p.cobalt,modifier=Modifier.clip(RoundedCornerShape(12.dp)).background(p.pill).padding(horizontal=9.dp,vertical=3.dp))
-            else Row(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically) {
-                (entry.groups.sorted().take(2)+(if(c.favorite)listOf("Favorite ★")else emptyList())).forEach{ label ->
+            else Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp),verticalAlignment=Alignment.CenterVertically) {
+                entry.groups.sorted().take(2).forEach{ label ->
                     Text(label,fontSize=11.sp,color=p.ink,modifier=Modifier.clip(RoundedCornerShape(12.dp)).background(p.rail).padding(horizontal=8.dp,vertical=3.dp))
+                }
+                if(c.favorite)Row(Modifier.clip(RoundedCornerShape(12.dp)).background(p.rail).padding(horizontal=8.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("Favorite",fontSize=11.sp,color=p.ink);Spacer(Modifier.width(4.dp));Glyph("star-fill",if(contactsDarkTheme())Color(0xfff0c78a)else Color(0xffdca342),12)
                 }
             }
             Spacer(Modifier.height(10.dp))
+            val actions=if(isCard)listOf(
+                ProfileActionSpec("qr","Share QR",true){share("qr")},ProfileActionSpec("send","Send Card"){share("share")},
+                ProfileActionSpec("edit","Edit Card",action=edit),ProfileActionSpec("export","Export vCard"){share("save")})
+            else listOf(ProfileActionSpec("phone","Call",true){communicate("call")},ProfileActionSpec("message","Message"){communicate("message")},
+                ProfileActionSpec("video","Video"){sheet="video"},ProfileActionSpec("email","Email"){communicate("email")})
             ProfileCard(p) {
-                Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
-                    if(isCard) {
-                        ProfileAction("qr","Share QR",true,p,Modifier.weight(1f)){share("qr")}
-                        ProfileAction("send","Send Card",false,p,Modifier.weight(1f)){share("share")}
-                        ProfileAction("edit","Edit Card",false,p,Modifier.weight(1f),edit)
-                        ProfileAction("export","Export vCard",false,p,Modifier.weight(1f)){share("save")}
-                    } else {
-                        ProfileAction("phone","Call",true,p,Modifier.weight(1f)){communicate("call")}
-                        ProfileAction("message","Message",false,p,Modifier.weight(1f)){communicate("message")}
-                        ProfileAction("video","Video",false,p,Modifier.weight(1f)){sheet="video"}
-                        ProfileAction("email","Email",false,p,Modifier.weight(1f)){communicate("email")}
+                BoxWithConstraints(Modifier.fillMaxWidth()){
+                    val columns=if(maxWidth<310.dp||LocalDensity.current.fontScale>1.3f)2 else 4
+                    Column {
+                        actions.chunked(columns).forEach{row->
+                            Row(Modifier.fillMaxWidth().padding(vertical=5.dp),horizontalArrangement=Arrangement.SpaceEvenly){
+                                row.forEach{a->ProfileAction(a.icon,a.label,a.primary,p,Modifier.weight(1f),a.action)}
+                            }
+                        }
                     }
                 }
             }
@@ -303,6 +328,7 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
             }
             Spacer(Modifier.height(10.dp))
         }
+        }
     }
     when(sheet) {
         "call","message","email" -> TactileSheet("Choose "+if(sheet=="email")"an email address" else "a number",p,{sheet=null}) {
@@ -330,49 +356,90 @@ private data class ConfirmedCardExport(val contents:String,val device:Boolean)
             if(isDevice)SheetRow("contacts","Open device contact","Use supported device controls.",p){sheet=null;launch(Intent(Intent.ACTION_VIEW,entry.system!!.lookup))}
             else if(phones.isNotEmpty())SheetRow("phone","Open phone app","Review its blocking controls.",p){sheet=null;communicate("call")}
         }
-        "confirm-share" -> TactileSheet(if(shareMode=="qr")"Share QR" else if(shareMode=="save")"Export vCard" else "Share contact",p,{sheet=null}) {
-            Text("Only selected fields will be included. Name is always included; notes, birthday and location are not shared.",color=p.muted,fontSize=13.sp)
-            Row(verticalAlignment=Alignment.CenterVertically){Checkbox(includePhones,{includePhones=it},enabled=phones.isNotEmpty());Text("Phone numbers (${phones.size})")}
-            Row(verticalAlignment=Alignment.CenterVertically){Checkbox(includeEmails,{includeEmails=it},enabled=emails.isNotEmpty());Text("Email addresses (${emails.size})")}
-            Row(verticalAlignment=Alignment.CenterVertically){Checkbox(includeOrg,{includeOrg=it},enabled=c.organization.isNotBlank());Text("Organization")}
-            Button(onClick={
-                if(checkSource()){
-                    val data=runCatching{ProfileVCard.build(c.name,if(includePhones)phones else emptyList(),if(includeEmails)emails else emptyList(),if(includeOrg)c.organization else "")}.getOrNull()
-                    sheet=null
-                    if(data==null)notice("These fields cannot be represented safely in a vCard. For private contacts, use the local JSON export instead.")
-                    else when(shareMode){"qr"->qrPayload=data;"save"->sharing.save(data,isDevice);else->sharing.share(data,isDevice)}
-                }
-            },modifier=Modifier.fillMaxWidth()){Text(if(shareMode=="qr")"Show QR code" else if(shareMode=="save")"Choose save location" else "Choose sharing app")}
-        }
+
     }
 
 }
 @Composable private fun ProfileCard(p:HomeColors,content:@Composable ColumnScope.()->Unit) {
-    Column(Modifier.fillMaxWidth().shadow(2.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp))
-        .background(p.row).border(1.dp,p.rule,RoundedCornerShape(11.dp)),content=content)
+    Column(Modifier.fillMaxWidth().shadow(1.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp))
+        .background(if(contactsDarkTheme())p.card else p.row).border(.7.dp,p.rule,RoundedCornerShape(11.dp)),content=content)
 }
 @Composable private fun Caption(title:String,p:HomeColors) {
     Text(title,color=p.muted,fontSize=11.sp,fontWeight=FontWeight.Medium,modifier=Modifier.padding(start=14.dp,end=12.dp,top=10.dp,bottom=2.dp))
 }
-@Composable private fun ProfileRule(p:HomeColors) { HorizontalDivider(Modifier.padding(start=14.dp),color=p.rule) }
+@Composable private fun ProfileRule(p:HomeColors) { HorizontalDivider(Modifier.padding(start=14.dp),thickness=.65.dp,color=p.rule) }
+private data class ProfileActionSpec(val icon:String,val label:String,val primary:Boolean=false,val action:()->Unit)
 @Composable private fun ProfileAction(icon:String,label:String,primary:Boolean,p:HomeColors,modifier:Modifier,action:()->Unit) {
     Column(modifier.heightIn(min=56.dp).clickable(onClick=action).padding(horizontal=3.dp,vertical=2.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-        Box(Modifier.size(33.dp).clip(CircleShape).background(if(primary)Color(0xff245abb) else p.pill),contentAlignment=Alignment.Center){Glyph(icon,if(primary)Color.White else p.cobalt,21)}
+        Box(Modifier.size(33.dp).clip(CircleShape).background(if(primary)Color(0xff215dd5) else p.pill),contentAlignment=Alignment.Center){Glyph(icon,if(primary)Color.White else p.cobalt,21)}
         Spacer(Modifier.height(4.dp));Text(label,color=p.ink,fontSize=11.sp,textAlign=TextAlign.Center)
     }
 }
 @Composable private fun ProfileField(icon:String,title:String,subtitle:String,tail:String?,p:HomeColors,action:(()->Unit)?) {
-    Row(Modifier.fillMaxWidth().heightIn(min=38.dp).padding(start=14.dp,end=8.dp,top=3.dp,bottom=3.dp),verticalAlignment=Alignment.CenterVertically) {
-        Glyph(icon,p.ink,19);Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
+    Row(Modifier.fillMaxWidth().heightIn(min=if(tail!=null&&action!=null)48.dp else 40.dp).padding(start=14.dp,end=5.dp),verticalAlignment=Alignment.CenterVertically) {
+        Glyph(icon,p.ink,17);Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f).padding(vertical=5.dp)) {
             Text(title,color=p.ink,fontSize=13.sp,lineHeight=16.sp)
             if(subtitle.isNotBlank())Text(subtitle,fontSize=11.sp,color=p.muted,lineHeight=14.sp)
         }
-        if(tail!=null&&action!=null) IconTap(tail,when(tail){"copy"->"Copy $title";"phone"->"Open dialer";"send"->"Draft email";else->"Edit $title"},p.ink,action=action)
+        if(tail!=null&&action!=null) IconTap(tail,when(tail){"copy"->"Copy $title";"phone"->"Open dialer";"send"->"Draft email";else->"Edit $title"},p.ink,glyphSize=18,action=action)
     }
 }
 @Composable private fun ProfileSecondary(title:String,p:HomeColors,modifier:Modifier,action:()->Unit) {
-    Box(modifier.heightIn(min=42.dp).clip(RoundedCornerShape(8.dp)).border(1.dp,p.rule,RoundedCornerShape(8.dp)).clickable(onClick=action).padding(8.dp),contentAlignment=Alignment.Center){
+    Box(modifier.heightIn(min=48.dp).clip(RoundedCornerShape(8.dp)).border(1.dp,p.rule,RoundedCornerShape(8.dp)).clickable(onClick=action).padding(8.dp),contentAlignment=Alignment.Center){
         Text(title,color=p.ink,fontSize=12.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
+    }
+}
+
+/** A substantive selected-field workflow is a genuine full page, not a tall modal.
+ * Optional data is unselected on open and never handed off until explicit confirmation. */
+@Composable private fun ProfileSharePage(
+    name:String,mode:String,p:HomeColors,phoneCount:Int,emailCount:Int,hasOrg:Boolean,
+    phones:Boolean,emails:Boolean,org:Boolean,onPhones:(Boolean)->Unit,onEmails:(Boolean)->Unit,onOrg:(Boolean)->Unit,
+    back:()->Unit,confirm:()->Unit,
+) {
+    val title=when(mode){"qr"->"Share QR";"save"->"Export vCard";else->"Share Contact"}
+    Column(Modifier.fillMaxSize().background(p.canvas).testTag("contact-share-page")){
+        Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+            IconTap("back","Back",p.muted,glyphSize=19,action=back)
+            Text(title,Modifier.weight(1f).semantics{heading()},fontSize=19.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+            IconTap("close","Close",p.muted,glyphSize=19,action=back)
+        }
+        HorizontalDivider(thickness=.65.dp,color=p.rule)
+        Box(Modifier.fillMaxWidth().weight(1f).background(if(contactsDarkTheme())p.row else p.canvas),contentAlignment=Alignment.TopCenter){
+            Column(Modifier.widthIn(max=560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(15.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
+                Text("CONTACT DETAILS",fontSize=11.sp,color=p.muted,modifier=Modifier.semantics{heading()})
+                ProfileCard(p){
+                    Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(p.pill),contentAlignment=Alignment.Center){Glyph("person",p.cobalt,21)}
+                        Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){
+                            Text(name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+                            Text("Name is always included",fontSize=11.sp,color=p.muted)
+                        };Glyph("check",p.cobalt,17)
+                    }
+                    ProfileRule(p)
+                    ShareFieldChoice("phone","Phone numbers ($phoneCount)",phoneCount>0,phones,p,onPhones)
+                    ProfileRule(p)
+                    ShareFieldChoice("email","Email addresses ($emailCount)",emailCount>0,emails,p,onEmails)
+                    ProfileRule(p)
+                    ShareFieldChoice("briefcase","Organization",hasOrg,org,p,onOrg)
+                }
+                ProfileCard(p){Row(Modifier.padding(12.dp),verticalAlignment=Alignment.Top){
+                    Glyph("shield",p.cobalt,17);Spacer(Modifier.width(8.dp))
+                    Text("Only the selected fields and the contact name will be included. Notes, birthday, website and location are excluded. ${if(mode=="qr")"Show the code only to the person you choose."else"You choose the destination yourself."}",fontSize=12.sp,lineHeight=17.sp,color=p.muted)
+                }}
+                Button(onClick=confirm,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(9.dp),
+                    colors=ButtonDefaults.buttonColors(containerColor=Color(0xff215dd5),contentColor=Color.White)){
+                    Text(when(mode){"qr"->"Show QR code";"save"->"Choose save location";else->"Choose sharing app"},fontWeight=FontWeight.SemiBold)
+                }
+                TextButton(onClick=back,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Cancel",color=p.cobalt)}
+            }
+        }
+    }
+}
+@Composable private fun ShareFieldChoice(icon:String,title:String,enabled:Boolean,checked:Boolean,p:HomeColors,change:(Boolean)->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=checked,enabled=enabled,role=Role.Checkbox,onValueChange=change).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+        Glyph(icon,p.muted,18);Spacer(Modifier.width(9.dp));Text(title,Modifier.weight(1f),fontSize=13.sp,color=if(enabled)p.ink else p.muted)
+        Checkbox(checked=checked,onCheckedChange=null,enabled=enabled)
     }
 }

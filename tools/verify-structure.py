@@ -22,6 +22,10 @@ assert 'navigate("manage")' in management and 'managementMenu' not in management
 ios=(r/'ios/App/ContactsApp.swift').read_text()
 assert '.fullScreenCover(isPresented: $shareFields' in ios and '.sheet(isPresented: $shareFields' not in ios
 assert 'case .labelForm:' in ios and '.alert("Create local label"' not in ios and '.alert("Rename local label"' not in ios
+profile=(r/'android/app/src/main/java/com/grapsee/contacts/ContactProfilePage.kt').read_text()
+assert 'includePhones=false;includeEmails=false;includeOrg=false;sheet="confirm-share"' in profile
+assert 'contact-share-page' in profile and 'ContactsNavigation(' in home and 'ContactsNavigation(' in main
+assert 'TactileCard(' in ios and '.contextMenu {' not in ios and 'Menu {' not in ios and '.alert(' not in ios
 assert "resolver.query(" in provider and not any(f"resolver.{operation}(" in provider for operation in ["insert", "update", "delete", "applyBatch"])
 assert "createOnDeviceSpeechRecognizer" in voice and "createSpeechRecognizer(" not in voice and "RECORD_AUDIO" in voice
 assert M.find("application").get(a+"allowBackup")=="false"

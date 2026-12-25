@@ -26,10 +26,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -174,6 +177,34 @@ internal fun filterPeople(entries:List<Entry>,query:String,mode:String,groups:(E
 @Composable private fun Card(p:HomeColors,modifier:Modifier=Modifier,content:@Composable ColumnScope.()->Unit){
     Column(modifier.fillMaxWidth().shadow(2.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp)).background(p.row).border(1.dp,p.rule,RoundedCornerShape(11.dp)),content=content)
 }
+/** Lazy rows share one card perimeter. Internal dividers are drawn separately
+ * at the text inset, so they never double the border or stroke the avatar gutter. */
+internal fun Modifier.contactCardSegment(p:HomeColors,first:Boolean,last:Boolean):Modifier {
+    val radius=11.dp
+    val shape=RoundedCornerShape(topStart=if(first)radius else 0.dp,topEnd=if(first)radius else 0.dp,
+        bottomStart=if(last)radius else 0.dp,bottomEnd=if(last)radius else 0.dp)
+    return clip(shape).background(p.row).drawBehind {
+        val w=size.width;val h=size.height
+        val stroke=.8.dp.toPx();val inset=stroke/2f
+        val r=radius.toPx().coerceAtMost((minOf(w,h)/2f-inset).coerceAtLeast(0f))
+        val left=inset;val right=w-inset;val top=inset;val bottom=h-inset
+        val t=if(first)r else 0f;val b=if(last)r else 0f;val k=.55228475f
+        val outline=Path().apply{
+            moveTo(left,if(first)top+t else 0f)
+            if(first){
+                cubicTo(left,top+t*(1-k),left+t*(1-k),top,left+t,top)
+                lineTo(right-t,top);cubicTo(right-t*(1-k),top,right,top+t*(1-k),right,top+t)
+            }else moveTo(right,0f)
+            lineTo(right,if(last)bottom-b else h)
+            if(last){
+                cubicTo(right,bottom-b*(1-k),right-b*(1-k),bottom,right-b,bottom)
+                lineTo(left+b,bottom);cubicTo(left+b*(1-k),bottom,left,bottom-b*(1-k),left,bottom-b)
+            }else moveTo(left,h)
+            lineTo(left,if(first)top+t else 0f)
+        }
+        drawPath(outline,p.rule,style=Stroke(stroke))
+    }
+}
 @Composable private fun Chip(text:String,selected:Boolean,p:HomeColors,click:()->Unit){
     Box(Modifier.heightIn(min=29.dp).clip(RoundedCornerShape(19.dp)).background(if(selected)p.pill else p.header)
         .then(if(selected)Modifier else Modifier.border(1.dp,p.rule,RoundedCornerShape(19.dp))).clickable(onClick=click).padding(horizontal=12.dp,vertical=6.dp),contentAlignment=Alignment.Center){
@@ -184,28 +215,31 @@ internal fun filterPeople(entries:List<Entry>,query:String,mode:String,groups:(E
     autofocus:Boolean=false,onDone:()->Unit={},voice:VoiceControl?=null,filters:(()->Unit)?=null){
     val focus=remember{FocusRequester()};val manager=LocalFocusManager.current
     LaunchedEffect(autofocus){if(autofocus)focus.requestFocus()}
-    Row(modifier.heightIn(min=39.dp).shadow(1.dp,RoundedCornerShape(9.dp)).clip(RoundedCornerShape(9.dp)).background(p.row)
-        .border(1.dp,p.rule,RoundedCornerShape(9.dp)).padding(start=12.dp,end=3.dp),verticalAlignment=Alignment.CenterVertically){
-        Glyph("search",p.muted,20);Spacer(Modifier.width(8.dp))
+    Box(modifier.heightIn(min=48.dp),contentAlignment=Alignment.Center){
+      Box(Modifier.matchParentSize().padding(vertical=5.dp).shadow(1.dp,RoundedCornerShape(9.dp)).clip(RoundedCornerShape(9.dp))
+          .background(p.row).border(.8.dp,p.rule,RoundedCornerShape(9.dp)))
+      Row(Modifier.fillMaxWidth().heightIn(min=48.dp).padding(start=11.dp,end=3.dp),verticalAlignment=Alignment.CenterVertically){
+        Glyph("search",p.muted,18);Spacer(Modifier.width(8.dp))
         BasicTextField(value,change,singleLine=true,textStyle=TextStyle(color=p.ink,fontSize=14.sp),cursorBrush=SolidColor(p.cobalt),
             modifier=Modifier.weight(1f).focusRequester(focus).testTag("contact-search").semantics{contentDescription=placeholder},
             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={onDone();manager.clearFocus()}),
             decorationBox={inner->Box{if(value.isBlank())Text(placeholder,color=p.muted,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis);inner()}})
-        if(value.isNotEmpty())Box(Modifier.size(32.dp).semantics{contentDescription="Clear search"}.clickable{change("")},contentAlignment=Alignment.Center){
+        if(value.isNotEmpty())Box(Modifier.size(48.dp).semantics{contentDescription="Clear search"}.clickable{change("")},contentAlignment=Alignment.Center){
             Box(Modifier.size(16.dp).clip(CircleShape).background(p.muted.copy(alpha=.7f)),contentAlignment=Alignment.Center){Glyph("close",p.row,12)}}
         if(voice!=null)IconTap("mic",if(voice.listening)"Stop voice search"else"Voice search",p.muted,action=voice.startOrStop)
         if(filters!=null)IconTap("sliders","Search filters",p.muted,action=filters)
     }
+  }
 }
 @Composable private fun PersonRow(e:Entry,p:HomeColors,labels:Set<String>,query:String,search:Boolean,star:Boolean,
     open:(Entry)->Unit,communicate:(Entry,Boolean)->Unit,cue:PersonCue?){
     val c=e.person
     val suffix=cue?.suffix
     val spoken=cue?.let{listOfNotNull(c.name,Directory.listCaption(c),it.spokenHint(),if(c.favorite)"Favorite"else null).joinToString(", ")}
-    Row(Modifier.fillMaxWidth().heightIn(min=if(search)66.dp else 47.dp).padding(horizontal=10.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){
-        Row(Modifier.weight(1f).then(if(spoken!=null)Modifier.semantics{contentDescription=spoken}else Modifier).clickable{open(e)},verticalAlignment=Alignment.CenterVertically){
+    Row(Modifier.fillMaxWidth().heightIn(min=if(search)64.dp else 48.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.weight(1f).then(if(spoken!=null)Modifier.semantics{contentDescription=spoken}else Modifier).clickable{open(e)}.padding(vertical=if(search)6.dp else 5.dp),verticalAlignment=Alignment.CenterVertically){
             Box{
-                HomeAvatar(e,p,if(search)40 else 34)
+                HomeAvatar(e,p,if(search)37 else 31)
                 if(search&&c.favorite)Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape).background(p.row),contentAlignment=Alignment.Center){Glyph("star-fill",gold,12)}
             }
             Spacer(Modifier.width(10.dp))
@@ -237,9 +271,8 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
     val cues=peopleCues(identityEntries)
     if(entries.isEmpty())item{Card(p,Modifier.padding(horizontal=15.dp)){Text("No contacts to show",Modifier.padding(16.dp),color=p.muted,fontSize=14.sp)}}
     itemsIndexed(entries,key={_,e->"people:"+e.person.id}){i,e->
-        val top=if(i==0)11.dp else 0.dp;val bottom=if(i==entries.lastIndex)11.dp else 0.dp
-        val shape=RoundedCornerShape(topStart=top,topEnd=top,bottomStart=bottom,bottomEnd=bottom)
-        Column(Modifier.padding(horizontal=15.dp).fillMaxWidth().clip(shape).background(p.row).border(1.dp,p.rule,shape)){
+        Column(Modifier.padding(horizontal=15.dp).fillMaxWidth().contactCardSegment(p,i==0,i==entries.lastIndex)){
+            if(i>0)HorizontalDivider(Modifier.padding(start=if(search)58.dp else 51.dp),color=p.rule,thickness=.7.dp)
             PersonRow(e,p,metadata.groups(e),query,search,star,open,communicate,cues[e.person.id])
         }
     }
@@ -327,11 +360,11 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
             items(modes){title->Chip(if(title=="Favorites")"★ Favorites"else title,mode==title,p){mode=title}}
         }
-        Spacer(Modifier.height(7.dp));H(if(isDevice)"DEVICE CONTACTS · READ ONLY"else"PRIVATE GRAPSEE CONTACTS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp));HorizontalDivider(color=p.rule)
+        Spacer(Modifier.height(12.dp));HorizontalDivider(color=p.rule)
         LazyColumn(Modifier.weight(1f).testTag("contact-search-results"),state=scroll,contentPadding=PaddingValues(top=16.dp,bottom=16.dp)){
             item{
                 Row(Modifier.fillMaxWidth().padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){
-                    H("RECENT SEARCHES",p,Modifier.weight(1f));if(metadata.recent.isNotEmpty())Text("Clear",fontSize=12.sp,color=p.cobalt,modifier=Modifier.clickable{metadata.clearQueries()}.padding(5.dp))
+                    H("RECENT SEARCHES",p,Modifier.weight(1f));Text(if(isDevice)"Device · read-only"else"Private",color=p.muted,fontSize=10.5.sp,modifier=Modifier.padding(end=6.dp));if(metadata.recent.isNotEmpty())Text("Clear",fontSize=12.sp,color=p.cobalt,modifier=Modifier.clickable{metadata.clearQueries()}.padding(5.dp))
                 }
                 Spacer(Modifier.height(8.dp))
                 if(metadata.recent.isEmpty())Text("Your recent searches appear here for this session.",Modifier.padding(horizontal=15.dp,vertical=5.dp),fontSize=12.sp,color=p.muted)
@@ -348,9 +381,10 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             Rows(found,p,metadata,query,search=true,identityEntries=entries,open=::select,communicate={e,m->metadata.rememberQuery(query);communicate(e,m)})
             if(labeled.isNotEmpty()){
                 item{Spacer(Modifier.height(18.dp));H("RESULTS FROM LABELS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))}
-                items(labeled,key={it.first.length.toString()+":"+it.first+":"+it.second.person.id}){(label,e)->
-                    Card(p,Modifier.padding(horizontal=15.dp,vertical=1.dp)){
-                        Row(Modifier.fillMaxWidth().clickable{select(e)}.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                itemsIndexed(labeled,key={_,it->it.first.length.toString()+":"+it.first+":"+it.second.person.id}){i,(label,e)->
+                    Column(Modifier.padding(horizontal=15.dp).fillMaxWidth().contactCardSegment(p,i==0,i==labeled.lastIndex)){
+                        if(i>0)HorizontalDivider(Modifier.padding(start=38.dp),color=p.rule,thickness=.7.dp)
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{select(e)}.padding(horizontal=12.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){
                             Glyph("tag",p.muted,18);Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)){Text("$label > ${e.person.name}",fontSize=14.sp,fontWeight=FontWeight.Medium,color=p.ink)
                                 cues[e.person.id]?.hint()?.let{Text(it,fontSize=11.sp,color=p.muted)}}
                             Text("1 match",fontSize=12.sp,color=p.muted);Spacer(Modifier.width(6.dp));Glyph("chevron",p.muted,15)
@@ -463,13 +497,18 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
             Spacer(Modifier.height(17.dp));Row(Modifier.padding(horizontal=15.dp),verticalAlignment=Alignment.CenterVertically){H("PINNED SPEED DIAL (${pins.size})",p);Spacer(Modifier.width(5.dp));Glyph("star-fill",gold,14)}
             Spacer(Modifier.height(8.dp))
             if(pins.isEmpty())Text("Choose up to six favorites to pin.",Modifier.fillMaxWidth().padding(horizontal=15.dp).clickable{showTool("pins")}.padding(vertical=8.dp),color=p.cobalt,fontSize=12.sp)
-            else LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(9.dp)){
+            else BoxWithConstraints(Modifier.fillMaxWidth()){
+              val wideFont=LocalDensity.current.fontScale>1.2f
+              val cell=if(wideFont)68.dp else ((maxWidth-65.dp)/6f).coerceAtLeast(44.dp)
+              val avatar=minOf(49,(cell.value-2).toInt())
+              LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)){
                 itemsIndexed(pins,key={_,e->e.person.id}){i,e->
-                    Column(Modifier.width(58.dp).semantics{contentDescription="Speed dial ${i+1}, "+personActionName(e,cues[e.person.id])}.clickable{if(e.phones.any{Contact(phone=it).dialDigits()!=null})communicate(e,false)else open(e)},horizontalAlignment=Alignment.CenterHorizontally){
-                        Box{HomeAvatar(e,p,49);Box(Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape).background(p.row),contentAlignment=Alignment.Center){Glyph("star-fill",gold,13)}}
+                    Column(Modifier.width(cell).semantics{contentDescription="Speed dial ${i+1}, "+personActionName(e,cues[e.person.id])}.clickable{if(e.phones.any{Contact(phone=it).dialDigits()!=null})communicate(e,false)else open(e)},horizontalAlignment=Alignment.CenterHorizontally){
+                        Box{HomeAvatar(e,p,avatar);Box(Modifier.align(Alignment.BottomEnd).size(16.dp).clip(CircleShape).background(p.row),contentAlignment=Alignment.Center){Glyph("star-fill",gold,13)}}
                         Spacer(Modifier.height(4.dp));Text(e.person.name,color=p.ink,fontSize=12.sp,fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=2,overflow=TextOverflow.Ellipsis);Text("Speed Dial ${i+1}",fontSize=10.sp,color=p.muted,textAlign=TextAlign.Center)
                     }
                 }
+            }
             }
             Spacer(Modifier.height(20.dp));H("${chipTitle(mode).uppercase(Locale.ROOT)} (${found.size})",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
         }
@@ -629,7 +668,9 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
         }else LazyColumn(Modifier.weight(1f),state=groupsScroll,contentPadding=PaddingValues(bottom=16.dp)){
             item {
                 LazyRow(contentPadding=PaddingValues(horizontal=15.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    item{Chip(if(isDevice)"Device contacts (${entries.size})"else"Private Grapsee (${entries.size})",true,p){manage=true}}
+                    item{Box(Modifier.clip(RoundedCornerShape(18.dp)).background(p.pill).padding(horizontal=12.dp,vertical=6.dp)){
+                        Text(if(isDevice)"Device contacts (${entries.size})"else"Private Grapsee (${entries.size})",color=p.cobalt,fontSize=12.sp,fontWeight=FontWeight.Medium)
+                    }}
                 }
                 if(isDevice&&entries.any{it.system?.groupsKnown==false})Text("Some device group memberships could not be read. They are not counted as unlabeled.",fontSize=12.sp,color=p.muted,modifier=Modifier.padding(horizontal=15.dp,vertical=7.dp))
                 Spacer(Modifier.height(18.dp));H("FEATURED GROUPS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
@@ -640,9 +681,15 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                             Column(Modifier.weight(1f)){
                                 Card(p){
                                     Row(Modifier.fillMaxWidth().clickable{if(name=="Favorites")onOpenFavorites()else{detail=key;search=false;query=""}}.padding(9.dp),verticalAlignment=Alignment.CenterVertically){
-                                        Box(Modifier.size(28.dp).clip(CircleShape).background(if(name=="Favorites")gold.copy(alpha=.18f)else p.pill),contentAlignment=Alignment.Center){Glyph(icon,if(name=="Favorites")gold else p.cobalt,18)}
+                                        val dark=contactsDarkTheme()
+                                        val badge=when(name){"Favorites"->gold.copy(alpha=.18f);"Friends"->if(dark)Color(0xff34334e)else Color(0xffe9ddf7);"Family"->if(dark)p.pill else Color(0xffdbeaf8);else->if(dark)p.pill else Color(0xffe0e5fb)}
+                                        val accent=when(name){"Favorites"->gold;"Friends"->if(dark)Color(0xffc3a2f3)else Color(0xff8450b9);else->p.cobalt}
+                                        Box(Modifier.size(27.dp).clip(CircleShape).background(badge),contentAlignment=Alignment.Center){Glyph(icon,accent,18)}
                                         Spacer(Modifier.width(7.dp));Column(Modifier.weight(1f)){Text(name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink);Text("${list.size} contacts",fontSize=11.sp,color=p.muted)}
-                                        if(list.isNotEmpty())HomeAvatar(list.first(),p,18);Glyph("chevron",p.muted,14)
+                                        if(list.isNotEmpty()&&LocalDensity.current.fontScale<=1.2f)Row(horizontalArrangement=Arrangement.spacedBy((-6).dp)){
+                                            list.take(3).forEach{member->Box(Modifier.size(18.dp).clip(CircleShape).background(p.row).padding(1.dp)){HomeAvatar(member,p,16)}}
+                                        }
+                                        Glyph("chevron",p.muted,14)
                                     }
                                 }
                             }
@@ -657,7 +704,7 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                 Card(p,Modifier.padding(horizontal=15.dp)){
                     shown.forEachIndexed{i,key->
                         val name=displayGroup(key)
-                        Row(Modifier.fillMaxWidth().clickable{detail=key;query="";search=false}.padding(horizontal=13.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically){
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable{detail=key;query="";search=false}.padding(horizontal=13.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
                             Glyph("tag",p.ink,20);Spacer(Modifier.width(11.dp));Column(Modifier.weight(1f)){Text(name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink);Text("${membersOf(key).size} ${if(key==GROUP_UNLABELED)"contacts without any label"else"members"}",fontSize=12.sp,color=p.muted)}
                             Text(membersOf(key).size.toString(),fontSize=13.sp,color=p.muted);Spacer(Modifier.width(5.dp));Glyph("chevron",p.muted,16)
                         }
@@ -666,8 +713,9 @@ private fun LazyListScope.Rows(entries:List<Entry>,p:HomeColors,metadata:PeopleM
                 }
                 Spacer(Modifier.height(16.dp));H("ACTIONS",p,Modifier.padding(horizontal=15.dp));Spacer(Modifier.height(8.dp))
                 Card(p,Modifier.padding(horizontal=15.dp)){
-                    SheetRow("plus","Create New Label",if(isDevice)"Private source only"else"Organize contacts into custom lists",p){beginEdit(null)}
-                    SheetRow("settings","Manage Labels & Group Rules",if(isDevice)"Device groups are read-only"else"Rename, remove or assign label members",p){manage=true}
+                    ToolChoice("plus","Create New Label",if(isDevice)"Private source only"else"Organize contacts into custom lists",p){beginEdit(null)}
+                    HorizontalDivider(Modifier.padding(start=40.dp),thickness=.7.dp,color=p.rule)
+                    ToolChoice("settings","Manage Labels & Group Rules",if(isDevice)"Device groups are read-only"else"Rename, remove or assign label members",p){manage=true}
                 }
             }
         }

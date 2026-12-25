@@ -20,8 +20,8 @@ class PeopleJourneyTest {
         val name = "Fixture Rowan " + System.nanoTime()
         ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Add person").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("Add person").performClick()
-        ui.onNodeWithText("Name").performTextInput(name)
-        ui.onNodeWithText("Organization").performTextInput("Example Studio")
+        ui.onNodeWithText("Name").performScrollTo().performTextInput(name)
+        ui.onNodeWithText("Organization").performScrollTo().performTextInput("Example Studio")
         ui.onNodeWithText("Save").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("Add to favorites").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithContentDescription("Add to favorites").performClick()
@@ -33,7 +33,7 @@ class PeopleJourneyTest {
         ui.onNodeWithTag("contact-search-results").performScrollToNode(hasText(name) and !hasSetTextAction())
         ui.onNode(hasText(name) and !hasSetTextAction()).performClick()
         ui.onNodeWithContentDescription("Edit").performClick()
-        ui.onNodeWithText("Organization").performTextReplacement("Example Desk")
+        ui.onNodeWithText("Organization").performScrollTo().performTextReplacement("Example Desk")
         ui.onNodeWithText("Save").performClick()
         await("Delete contact")
         ui.onNodeWithText("Example Desk").assertExists()
@@ -55,9 +55,9 @@ class PeopleJourneyTest {
         fun add(number: String) {
             ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("Add person").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithContentDescription("Add person").performClick()
-            ui.onNodeWithText("Name").performTextInput(name)
-            ui.onNodeWithText("Organization").performTextInput("Paper Lab")
-            ui.onNodeWithText("Phone").performTextInput(number)
+            ui.onNodeWithText("Name").performScrollTo().performTextInput(name)
+            ui.onNodeWithText("Organization").performScrollTo().performTextInput("Paper Lab")
+            ui.onNodeWithText("Phone").performScrollTo().performTextInput(number)
             ui.onNodeWithText("Save").performClick()
             await(number)
             ui.onNodeWithContentDescription("People").performClick()
@@ -87,6 +87,26 @@ class PeopleJourneyTest {
         await(firstNumber)
         removeSelected()
     }
+    @Test
+    fun selectedShareFieldsUseFullPageAndResetOnClose() {
+        val name="Synthetic Share "+System.nanoTime()
+        ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("Add person").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithContentDescription("Add person").performClick()
+        ui.onNodeWithText("Name").performScrollTo().performTextInput(name)
+        ui.onNodeWithText("Organization").performScrollTo().performTextInput("Fixture organization")
+        ui.onNodeWithText("Save").performClick()
+        await("Share Contact")
+        ui.onNodeWithText("Share Contact",substring=false).performScrollTo().performClick()
+        ui.onNodeWithTag("contact-share-page").assertExists()
+        ui.onNodeWithText("Organization",substring=false).assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithText("Share Contact",substring=false).performScrollTo().performClick()
+        ui.onNodeWithText("Organization",substring=false).assertIsOff()
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNodeWithText("Delete contact",substring=false).performScrollTo().performClick()
+        ui.onNodeWithText("Delete",substring=false).performClick()
+    }
+
     @Test
     fun homeFilterFullPageAndHelpExposeActualSettings() {
         ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("Sort and filter").fetchSemanticsNodes().isNotEmpty()}
@@ -158,7 +178,7 @@ class PeopleJourneyTest {
         ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithContentDescription("Back").performClick()
         ui.onNodeWithContentDescription("Add person").performClick()
-        ui.onNodeWithText("Name").performTextInput(name)
+        ui.onNodeWithText("Name").performScrollTo().performTextInput(name)
         ui.onNodeWithText("Save").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithContentDescription("People").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithContentDescription("People").performClick()

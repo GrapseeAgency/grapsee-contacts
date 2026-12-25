@@ -43,3 +43,21 @@ Use only invented records. Revoke device access or switch to the private source 
 ## Full-page account and settings navigation
 
 On each native app, tap the Home avatar whether My Card is empty or chosen; both states open Account & Settings. Open Appearance and select Light, Dark, and Follow device; confirm account cards and app-controlled confirmations follow the chosen theme. Return using Back, open Contact Sources & Access, and verify device access is explicit and separate. The Settings tab and management rows open dedicated pages. Open Sort & Filter on Contacts Home; it replaces the list with the full-page source-specific filters, and Done restores Home with the actual selection. In Help & About, compare Version to the debug APK's commit identifier. Select another My Card through the full searchable native picker; cancellation and permission revocation must not retain a device selection. Review full search/favorite filters, pin management, private label membership/editor, duplicate comparison and QR display; Back returns to the previous route. Use the management overflow to navigate to the Fix & Manage hub and another section, then return to the original section. On iPhone, create and rename a synthetic label in the full-page editor, and open Share Contact to check its selected-field full page without sharing or exporting; only explicit fields may be selected and reopened shares start empty. Brief, user-confirmed operations and OS permission/file/share interfaces remain contextual. Use only invented records; actual device permissions and physical-device appearance require manual review.
+
+
+## Reference geometry review (source-level, not a pixel-diff claim)
+
+Reference images use two sizes (672×1456 and 756×1344). Geometry is normalized to a 390dp-wide phone (×0.5804 or ×0.5159); OS status/navigation bars and accessible text-scale changes are intentionally platform-owned. Samples show page backgrounds near #F9F8F4–#FAF9F5, off-white cards #FDFCF8–#FEFDF9, pale duplicate summary #F2F5FA, warm trash notice #FFF9F1, and cobalt actions. The dark palette uses the active cool charcoal/navy theme, not yellow surfaces.
+
+| View | Correction against reference geometry |
+|---|---|
+| Home | 15dp gutters, compact visually inset search with full-size touch regions, six actual favorite cells fit a standard 360–390dp display; extra source banner appears only for empty private mode, source access stays in the header and settings. |
+| Search / Favorites | Continuous grouped card with one inset divider, reference-shaped compact rows, actual contact masks and source information. Normal visual row density is separated from minimum 44/48pt or dp targets. |
+| Groups | Distinct featured icons, up to three real member avatars, coherent label cards, no invented records or account groups. |
+| Details / My Card | Native line glyphs, compact section rows, grouped fields, responsive action tiles, full selected-field share/QR page. Optional share fields start unselected; OS recipient/file picker only after explicit confirmation. |
+| Duplicates | Pale summary and compact cobalt action visuals; merge eligibility is unchanged and remains based on actual compatible private records. |
+| Import / Export / Backup | Grouped history, actual local snapshots and truthful disabled/unavailable account or SIM features. |
+| Trash | Continuous card and compact circular-ring selection with full-size touch regions; real retention days and context. |
+| Account / Settings / Editor | Centered responsive body, intact Calendar-derived header, section geometry and active theme; substantial forms are native pages, app-owned confirmations are tactile and platform-required dialogs remain OS-controlled. |
+
+Synthetic navigation and opt-in share-field assertions are authored for native review. Native screenshot comparison is still required: this Linux cloud has no hardware acceleration; the official API 35 x86_64 emulator rejected ordinary software acceleration, and its bounded explicit TCG attempt never completed boot. Local native compilation was also blocked by official Gradle plugin dependency resolution, not by a demonstrated compiler result. Hosted CI/device screenshot review remains required before claiming visual fidelity.

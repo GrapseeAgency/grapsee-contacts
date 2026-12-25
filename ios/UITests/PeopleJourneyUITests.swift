@@ -51,9 +51,9 @@ final class PeopleJourneyUITests: XCTestCase {
     let delete = app.buttons["delete-person"]
     if !delete.isHittable { app.swipeUp() }
     delete.tap()
-    app.alerts.buttons["Keep contact"].tap()
+    app.buttons["contacts-confirm-keep"].tap()
     delete.tap()
-    app.alerts.buttons["Delete"].tap()
+    app.buttons["contacts-confirm-delete"].tap()
     XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
     XCTAssertFalse(row.exists)
 
@@ -88,7 +88,7 @@ final class PeopleJourneyUITests: XCTestCase {
     for _ in 0..<4 where !delete.isHittable { app.swipeUp() }
     XCTAssertTrue(delete.isHittable)
     delete.tap()
-    app.alerts.buttons["Delete"].tap()
+    app.buttons["contacts-confirm-delete"].tap()
     XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
     app.buttons["Fix & Manage"].tap()
     let recentlyDeleted = app.buttons.containing(.staticText, identifier: "Recently Deleted").firstMatch
@@ -399,12 +399,12 @@ final class PeopleJourneyUITests: XCTestCase {
       guard reveal(delete, "Delete contact") else { return }
       delete.tap()
       if cancelFirst {
-        app.alerts.buttons["Keep contact"].tap()
+        app.buttons["contacts-confirm-keep"].tap()
         guard reveal(app.staticTexts[number], "same contact detail after cancel"),
               reveal(delete, "Delete contact after cancel") else { return }
         delete.tap()
       }
-      app.alerts.buttons["Delete"].tap()
+      app.buttons["contacts-confirm-delete"].tap()
       XCTAssertTrue(app.buttons["add-person"].waitForExistence(timeout: 5))
     }
 

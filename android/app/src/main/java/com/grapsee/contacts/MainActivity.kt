@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -30,8 +31,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -142,10 +145,10 @@ class MainActivity : ComponentActivity() {
                     )
                 else
                     lightColorScheme(
-                        primary = Color(0xff245bbb),
+                        primary = Color(0xff215dd5),
                         onPrimary = Color.White,
                         secondary = Color(0xff555c67),
-                        surface = Color(0xfffaf9f5),
+                        surface = Color(0xfff9f8f4),
                         surfaceContainer = Color(0xfff5f2ed),
                     )
             CompositionLocalProvider(LocalContactsDark provides dark) {
@@ -310,8 +313,7 @@ private fun Book(vm: BookModel) {
             addLocal={if(vm.readable){setSelection(null);editReturn="list";detailReturn="list";screen="edit"}else vm.notice="The private address book could not be opened."},
             openEntry=::open,metadata=metadata,navigate=::go)
     } else if(screen=="edit") {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal=20.dp)){
-            Spacer(Modifier.height(16.dp))
+        Column(Modifier.fillMaxSize().background(p.canvas).safeDrawingPadding().imePadding()){
             if(currentId!=null&&selected==null){
                 Text("This contact is no longer available.")
                 TextButton(onClick={screen=editReturn;setSelection(null)}){Text("Back")}
@@ -409,19 +411,8 @@ private fun Book(vm: BookModel) {
 private data class PendingContactNumber(val id:String,val device:Boolean,val message:Boolean)
 
 @Composable private fun SharedContactsNav(screen:String,p:HomeColors,go:(String)->Unit) {
-    HorizontalDivider(color=p.rule)
-    Row(Modifier.fillMaxWidth().background(p.canvas).padding(vertical=5.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
-        listOf(Triple("Favorites","star","favorites"),Triple("Contacts","contacts","list"),Triple("Groups","groups","groups"),
-            Triple("Fix & Manage","manage","manage"),Triple("Settings","settings","settings")).forEach{(title,icon,key)->
-            val active=when(key){"list"->screen in setOf("list","search","detail","card");"manage"->screen in setOf("manage","duplicates","import","trash");else->screen==key}
-            Column(Modifier.weight(1f).heightIn(min=48.dp).semantics{selected=active}.clickable(role=Role.Tab){go(key)}.padding(horizontal=2.dp),
-                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                Glyph(if(key=="list"&&active)"contacts-filled"else if(key=="favorites"&&active)"star-fill"else icon,if(active)p.cobalt else p.muted,24)
-                Spacer(Modifier.height(3.dp))
-                Text(title,fontSize=10.sp,color=if(active)p.cobalt else p.muted,textAlign=androidx.compose.ui.text.style.TextAlign.Center,maxLines=2)
-            }
-        }
-    }
+    val active=when(screen){"list","search","detail","card"->"list";"manage","duplicates","import","trash"->"manage";else->screen}
+    ContactsNavigation(p,active,go)
 }
 
 @Composable
@@ -485,34 +476,51 @@ private fun Editor(original: Contact?, busy: Boolean, cancel: () -> Unit, save: 
         if (draft != baseline) discard = true else cancel()
     }
     BackHandler { if (!busy) close() }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = ::close, enabled = !busy) { Text("Cancel") }
-        Spacer(Modifier.weight(1f))
-        Button(onClick = { save(originalAtOpen,draft) }, enabled = draft.clean().problem() == null && !busy) {
-            Text(if (busy) "Saving…" else "Save")
+    val p=homeColors()
+    Column(Modifier.fillMaxSize().background(p.canvas)){
+      Row(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(horizontal=5.dp),verticalAlignment=Alignment.CenterVertically){
+        IconTap("back","Cancel",p.muted,enabled=!busy,glyphSize=19,action=::close)
+        Text(if(original==null)"New person"else"Edit person",Modifier.weight(1f).semantics{heading()},fontSize=19.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+        Button(onClick={save(originalAtOpen,draft)},enabled=draft.clean().problem()==null&&!busy,shape=RoundedCornerShape(9.dp),
+            modifier=Modifier.heightIn(min=48.dp).padding(end=5.dp,top=4.dp,bottom=4.dp),
+            colors=ButtonDefaults.buttonColors(containerColor=Color(0xff215dd5),contentColor=Color.White)){
+            Text(if(busy)"Saving…"else"Save",fontSize=13.sp,fontWeight=FontWeight.SemiBold)
         }
-    }
-    Column(
-        Modifier.verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            if (original == null) "New person" else "Edit person",
-            style = MaterialTheme.typography.headlineLarge,
-        )
-        Text("Only a name is required.", style = MaterialTheme.typography.bodyMedium)
-        Field("Name", name, { name = it }, 120)
-        Field("Organization", org, { org = it }, 160)
-        Field("Phone", phone, { phone = it }, 80, KeyboardType.Phone)
-        Field("Email", email, { email = it }, 254, KeyboardType.Email)
-        Field("Additional phone",secondaryPhone,{secondaryPhone=it},80,KeyboardType.Phone)
-        Field("Additional email",secondaryEmail,{secondaryEmail=it},254,KeyboardType.Email)
-        Field("Job title",title,{title=it},160)
-        Field("Department",department,{department=it},160)
-        Field("Birthday",birthday,{birthday=it},80)
-        Field("Website",website,{website=it},500,KeyboardType.Uri)
-        Field("Address",address,{address=it},500,multi=true)
-        Field("Notes", note, { note = it }, 2000, multi = true)
+      }
+      HorizontalDivider(thickness=.65.dp,color=p.rule)
+      Box(Modifier.weight(1f).fillMaxWidth().background(if(contactsDarkTheme())p.row else p.canvas),contentAlignment=Alignment.TopCenter){
+        Column(Modifier.widthIn(max=560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=15.dp,vertical=13.dp),
+            verticalArrangement=Arrangement.spacedBy(14.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Box(Modifier.size(48.dp).clip(CircleShape).background(p.pill),contentAlignment=Alignment.Center){Glyph("person",p.cobalt,25)}
+                Spacer(Modifier.width(10.dp));Column(Modifier.weight(1f)){
+                    Text(if(original==null)"Private address book"else"Private contact",fontSize=14.sp,fontWeight=FontWeight.SemiBold,color=p.ink)
+                    Text("Only a name is required. Edits remain on this device.",fontSize=12.sp,lineHeight=16.sp,color=p.muted)
+                }
+            }
+            EditorGroup("IDENTITY",p){Field("Name",name,{name=it},120)}
+            EditorGroup("PHONE NUMBERS",p){
+                Field("Phone",phone,{phone=it},80,KeyboardType.Phone)
+                Field("Additional phone",secondaryPhone,{secondaryPhone=it},80,KeyboardType.Phone)
+            }
+            EditorGroup("EMAIL ADDRESSES",p){
+                Field("Email",email,{email=it},254,KeyboardType.Email)
+                Field("Additional email",secondaryEmail,{secondaryEmail=it},254,KeyboardType.Email)
+            }
+            EditorGroup("ORGANIZATION & WORK",p){
+                Field("Organization",org,{org=it},160)
+                Field("Job title",title,{title=it},160)
+                Field("Department",department,{department=it},160)
+            }
+            EditorGroup("PERSONAL DETAILS",p){
+                Field("Birthday",birthday,{birthday=it},80)
+                Field("Website",website,{website=it},500,KeyboardType.Uri)
+                Field("Address",address,{address=it},500,multi=true)
+            }
+            EditorGroup("NOTES",p){Field("Notes",note,{note=it},2000,multi=true)}
+            TextButton(onClick=::close,enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)){Text("Cancel",color=p.cobalt)}
+        }
+      }
     }
     if(discard){
         val palette=homeColors()
@@ -524,6 +532,13 @@ private fun Editor(original: Contact?, busy: Boolean, cancel: () -> Unit, save: 
     }
 }
 
+@Composable private fun EditorGroup(title:String,p:HomeColors,content:@Composable ColumnScope.()->Unit){
+    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Text(title,Modifier.semantics{heading()},fontSize=11.sp,lineHeight=15.sp,color=p.muted)
+        Column(Modifier.fillMaxWidth().shadow(1.dp,RoundedCornerShape(11.dp)).clip(RoundedCornerShape(11.dp))
+            .background(if(contactsDarkTheme())p.card else p.row).border(.7.dp,p.rule,RoundedCornerShape(11.dp)),content=content)
+    }
+}
 @Composable
 private fun Field(
     label: String,
@@ -533,13 +548,12 @@ private fun Field(
     keyboard: KeyboardType = KeyboardType.Text,
     multi: Boolean = false,
 ) {
-    OutlinedTextField(
-        value,
-        { if (it.length <= limit) change(it) },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) },
-        singleLine = !multi,
-        minLines = if (multi) 3 else 1,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-    )
+    val p=homeColors()
+    TextField(value=value,onValueChange={if(it.length<=limit)change(it)},modifier=Modifier.fillMaxWidth(),
+        textStyle=androidx.compose.ui.text.TextStyle(fontSize=14.sp,lineHeight=19.sp,color=p.ink),
+        label={Text(label,fontSize=12.sp)},singleLine=!multi,minLines=if(multi)3 else 1,
+        keyboardOptions=KeyboardOptions(keyboardType=keyboard),
+        colors=TextFieldDefaults.colors(focusedContainerColor=Color.Transparent,unfocusedContainerColor=Color.Transparent,
+            focusedTextColor=p.ink,unfocusedTextColor=p.ink,focusedLabelColor=p.cobalt,unfocusedLabelColor=p.muted,
+            focusedIndicatorColor=p.cobalt,unfocusedIndicatorColor=p.rule,cursorColor=p.cobalt))
 }

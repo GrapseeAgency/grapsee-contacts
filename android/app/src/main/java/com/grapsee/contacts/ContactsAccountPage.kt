@@ -101,7 +101,7 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
                             }
                         }
                         Box(Modifier.fillMaxWidth().heightIn(min=47.dp).clip(RoundedCornerShape(9.dp))
-                            .background(Color(0xff3867cb)).clickable(role=Role.Button){navigate(if(myCard==null)"card-picker"else"card")}
+                            .background(Color(0xff2a5feb)).clickable(role=Role.Button){navigate(if(myCard==null)"card-picker"else"card")}
                             .padding(horizontal=10.dp,vertical=8.dp),contentAlignment=Alignment.Center){
                             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment=Alignment.CenterVertically){
@@ -121,7 +121,7 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
                         AccountLine(p)
                         AccountRow("groups","Groups & Labels","Organize private contact labels or browse device labels",null,p){navigate("groups")}
                         AccountLine(p)
-                        AccountRow("sliders","Appearance & Accessibility","Theme and system text accessibility",prefs.theme.label,p){navigate("appearance")}
+                        AccountRow("palette","Appearance & Accessibility","Theme and system text accessibility",prefs.theme.label,p){navigate("appearance")}
                         AccountLine(p)
                         AccountRow("star","Favorites & Speed Dial","Favorites and up to six pinned contacts",null,p){navigate("favorites")}
                         AccountLine(p)
@@ -130,7 +130,7 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
                         AccountRow("manage","Fix & Manage","Duplicates, backups and recently deleted contacts",null,p){navigate("manage")}
                     }
                     AccountSection("GRAPSEE ACCOUNT",p) {
-                        AccountRow("cloud","Account connection","Contacts is local-first; account sync is not available","Not connected",p){navigate("account-info")}
+                        AccountRow("cloud-off","Account connection","Contacts is local-first; account sync is not available","Not connected",p){navigate("account-info")}
                     }
                     AccountSection("DATA & PRIVACY",p) {
                         AccountRow("shield","Local-First Policy","Personal data stays on your device","Manage privacy",p){navigate("privacy")}
@@ -256,7 +256,7 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
     }
 }
 
-@Composable private fun accountBody(p:HomeColors)=if(contactsDarkTheme())p.row else p.header
+@Composable private fun accountBody(p:HomeColors)=if(contactsDarkTheme())p.row else p.canvas
 @Composable private fun accountCard(p:HomeColors)=if(contactsDarkTheme())p.card else p.row
 
 @Composable private fun AccountHeader(title:String,p:HomeColors,back:()->Unit,help:(()->Unit)?) {
@@ -382,7 +382,7 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
         }
         Box(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=9.dp),contentAlignment=Alignment.Center){
             Button(onClick=back,modifier=Modifier.widthIn(max=536.dp).fillMaxWidth().heightIn(min=45.dp),shape=RoundedCornerShape(9.dp),
-                colors=ButtonDefaults.buttonColors(containerColor=Color(0xff3867cb),contentColor=Color.White)){Text("Done",fontWeight=FontWeight.SemiBold)}
+                colors=ButtonDefaults.buttonColors(containerColor=Color(0xff2a5feb),contentColor=Color.White)){Text("Done",fontWeight=FontWeight.SemiBold)}
         }
     }
 }
