@@ -265,7 +265,8 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
 @Composable private fun AccountLine(p:HomeColors) = HorizontalDivider(thickness=.7.dp,color=p.rule)
 @Composable private fun AccountRow(icon:String,title:String,subtitle:String,value:String?,p:HomeColors,action:()->Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.Button,onClick=action).padding(horizontal=10.dp,vertical=8.dp)){
-        val inline=maxWidth>=320.dp&&LocalDensity.current.fontScale<=1.2f
+        val availableWidth=maxWidth
+        val inline=availableWidth>=320.dp&&LocalDensity.current.fontScale<=1.2f
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Glyph(icon,p.ink,16);Spacer(Modifier.width(7.dp))
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
@@ -275,7 +276,7 @@ internal val accountRoutes=setOf("account","general","appearance","sources","pri
             }
             if(inline&&!value.isNullOrEmpty()){
                 Spacer(Modifier.width(5.dp))
-                Text(value,fontSize=11.5.sp,color=p.muted,textAlign=TextAlign.End,modifier=Modifier.widthIn(max=maxWidth*.37f))
+                Text(value,fontSize=11.5.sp,color=p.muted,textAlign=TextAlign.End,modifier=Modifier.widthIn(max=availableWidth*.37f))
             }
             Spacer(Modifier.width(5.dp));Glyph("chevron",p.muted,13)
         }
